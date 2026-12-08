@@ -15,7 +15,7 @@ const money = n => new Intl.NumberFormat("en-IN", {
 
 const today = () => {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
 const date = value => {
@@ -30,18 +30,20 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 }[c]));
 
+const round2 = n => Math.round(Number(n) * 100) / 100;
+
 let session = null;
 let page = "dashboard";
+let vendorFilter = "all";
+const openVendors = new Set();
 let cache = {
-  contacts: [],
-  bookings: [],
-  accounts: [],
-  categories: [],
-  transactions: [],
-  payments: []
+  contacts: [], bookings: [], accounts: [], transactions: [],
+  payments: [], allocations: [], received: new Map(), accountOf: new Map()
 };
 let toastTimer = null;
 let rendering = false;
+
+/* ---------- BASIC HELPERS ---------- */
 
 function notify(message, error = false) {
   const el = $("#toast");
@@ -53,7 +55,7 @@ function notify(message, error = false) {
   el.style.background = error ? "#8e3030" : "#111d30";
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 3500);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 4500);
 }
 
 function fail(error) {
@@ -73,14 +75,14 @@ function initials(name) {
     .map(x => x[0].toUpperCase()).join("") || "MW";
 }
 
-function statusPill(status) {
-  return `<span class="status-pill ${esc(status)}">${esc(status)}</span>`;
+function statusPill(cls, label) {
+  return `<span class="status-pill ${esc(cls)}">${esc(label)}</span>`;
 }
 
 function pageHeader(title, subtitle, action = "") {
   return `<div class="module-header">
     <div>
-      <p class="eyebrow">MAKE A WISH / WORKSPACE</p>
+      <p class="eyebrow">MAKE A WISH</p>
       <h2>${title}</h2>
       <p>${subtitle}</p>
     </div>
@@ -100,11 +102,11 @@ function input(label, name, type = "text", value = "", required = false, extra =
   </div>`;
 }
 
-function select(label, name, options, selected = "", required = false) {
+function select(label, name, options, selected = "", required = false, placeholder = null) {
   return `<div>
     <label>${label}${required ? " *" : ""}</label>
     <select name="${name}" ${required ? "required" : ""}>
-      <option value="">Select ${label.toLowerCase()}</option>
+      <option value="">${esc(placeholder ?? "Select " + label.toLowerCase())}</option>
       ${options.map(o => {
         const value = typeof o === "string" ? o : o.value;
         const text = typeof o === "string" ? o : o.label;
@@ -121,7 +123,7 @@ function textarea(label, name, value = "") {
   </div>`;
 }
 
-function formCard(title, contents, id = "record-form") {
+function formCard(title, contents, id) {
   return `<section class="content-card">
     <h3 class="card-title">${title}</h3>
     <form id="${id}">
@@ -134,7 +136,7 @@ function formCard(title, contents, id = "record-form") {
   </section>`;
 }
 
-function table(headers, rows, empty = "No records found.") {
+function table(headers, rows, empty = "Nothing here yet.") {
   return `<div class="content-card table-wrap">
     <table>
       <thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
@@ -142,6 +144,19 @@ function table(headers, rows, empty = "No records found.") {
     </table>
   </div>`;
 }
+
+function metric(label, value, note) {
+  return `<article class="metric-card">
+    <div class="metric-top">
+      <span class="metric-icon">◈</span>
+      <span class="metric-caption">${label}</span>
+    </div>
+    <strong class="metric-value">${value}</strong>
+    <span class="metric-note">${note}</span>
+  </article>`;
+}
+
+/* ---------- DATA ---------- */
 
 async function query(tableName, columns = "*") {
   const { data, error } = await db.from(tableName)
@@ -153,39 +168,31 @@ async function query(tableName, columns = "*") {
 }
 
 async function loadBase() {
-  const [contacts, bookings, accounts, categories, transactions, payments] =
+  const [contacts, bookings, accounts, transactions, payments, allocations] =
     await Promise.all([
       query("contacts"),
       query("bookings"),
       query("accounts"),
-      query("categories"),
       query("financial_transactions"),
-      query("payments")
+      query("payments"),
+      query("payment_allocations", "payment_id,financial_transaction_id,allocated_amount")
     ]);
 
-  cache = { contacts, bookings, accounts, categories, transactions, payments };
-}
+  const paymentById = new Map(payments.map(p => [p.id, p]));
+  const received = new Map();
+  const accountOf = new Map();
 
-async function loadAllocations() {
-  const { data, error } = await db.from("payment_allocations")
-    .select("payment_id,financial_transaction_id,allocated_amount")
-    .eq("workspace_id", WORKSPACE_ID);
-
-  if (error) throw error;
-
-  const map = new Map();
-
-  for (const allocation of data || []) {
-    if (!map.has(allocation.payment_id)) {
-      map.set(allocation.payment_id, []);
-    }
-    map.get(allocation.payment_id).push(allocation);
+  for (const a of allocations) {
+    const p = paymentById.get(a.payment_id);
+    if (!p || p.status !== "recorded") continue;
+    received.set(
+      a.financial_transaction_id,
+      round2((received.get(a.financial_transaction_id) || 0) + Number(a.allocated_amount))
+    );
+    accountOf.set(a.financial_transaction_id, p.account_id);
   }
 
-  cache.payments = cache.payments.map(payment => ({
-    ...payment,
-    payment_allocations: map.get(payment.id) || []
-  }));
+  cache = { contacts, bookings, accounts, transactions, payments, allocations, received, accountOf };
 }
 
 function contactName(id) {
@@ -200,29 +207,14 @@ function accountName(id) {
   return cache.accounts.find(x => x.id === id)?.name || "—";
 }
 
-function categoryName(id) {
-  return cache.categories.find(x => x.id === id)?.name || "Uncategorised";
-}
-
 function contactOptions() {
   return cache.contacts.filter(x => x.is_active)
     .map(x => ({ value: x.id, label: x.name }));
 }
 
-function bookingOptions() {
-  return cache.bookings.filter(x => x.status !== "cancelled")
-    .map(x => ({ value: x.id, label: x.booking_name }));
-}
-
 function accountOptions() {
   return cache.accounts
     .filter(x => x.is_active && ["cash", "bank", "upi"].includes(x.account_type))
-    .map(x => ({ value: x.id, label: `${x.name} (${x.account_type})` }));
-}
-
-function categoryOptions(type) {
-  return cache.categories
-    .filter(x => x.is_active && x.category_type === type)
     .map(x => ({ value: x.id, label: x.name }));
 }
 
@@ -230,6 +222,151 @@ async function refresh() {
   await loadBase();
   await render();
 }
+
+/* ---------- BOOKING MATHS ---------- */
+
+const dayNum = s => {
+  const [y, m, d] = String(s).slice(0, 10).split("-").map(Number);
+  return Date.UTC(y, m - 1, d) / 86400000;
+};
+
+const dayToIso = n => new Date(n * 86400000).toISOString().slice(0, 10);
+
+const STAGE = ["On time", "Delay 1", "Delay 2", "Delay 3", "Delay 3+"];
+const STAGE_POINTS = [30, 24, 16, 8, 0];
+
+function stageOf(lateDays) {
+  if (lateDays <= 0) return 0;
+  if (lateDays <= 5) return 1;
+  if (lateDays <= 10) return 2;
+  if (lateDays <= 15) return 3;
+  return 4;
+}
+
+function bookingStats(b) {
+  const incomes = cache.transactions.filter(t =>
+    t.booking_id === b.id && t.transaction_type === "income" && t.status === "posted" &&
+    (cache.received.get(t.id) || 0) > 0);
+
+  const received = round2(incomes.reduce((s, t) => s + (cache.received.get(t.id) || 0), 0));
+  const agreed = Number(b.agreed_amount || 0);
+  const quoted = Number(b.quoted_amount || 0);
+  const balance = round2(Math.max(0, agreed - received));
+  const cleared = b.status === "completed" || (agreed > 0 && received >= agreed - 0.005);
+  const lastPay = incomes.map(t => t.transaction_date).sort().pop() || null;
+
+  const deadlineDay = dayNum(b.booking_date) + 7;
+  const clearedDay = cleared && lastPay ? dayNum(lastPay) : dayNum(today());
+  const lateDays = clearedDay - deadlineDay;
+  const stage = stageOf(lateDays);
+
+  return {
+    received, agreed, quoted, balance, cleared,
+    shortfall: cleared ? round2(Math.max(0, agreed - received)) : 0,
+    deadline: dayToIso(deadlineDay),
+    lateDays, stage, points: STAGE_POINTS[stage]
+  };
+}
+
+function timingNote(b, s) {
+  if (!["confirmed", "completed"].includes(b.status)) return "";
+
+  if (s.cleared) {
+    const text = s.stage === 0
+      ? "Paid on time"
+      : `Paid ${s.lateDays} day${s.lateDays === 1 ? "" : "s"} late · ${STAGE[s.stage]}`;
+    const short = s.shortfall > 0.005 ? ` · Shortfall ${money(s.shortfall)}` : "";
+    return `<small style="color:${s.stage ? "#a43d3d" : "#24734e"}">${text}${short}</small>`;
+  }
+
+  if (s.stage === 0) return `<small>Pay by ${date(s.deadline)}</small>`;
+
+  return `<small style="color:#a43d3d">Pending · ${STAGE[s.stage]} so far (${s.lateDays} days late)</small>`;
+}
+
+/* ---------- VENDOR HEALTH ---------- */
+
+const bandOf = pct => pct >= 75 ? "Excellent" : pct >= 50 ? "Good" : pct >= 25 ? "Average" : "Bad";
+
+const BAND_STYLE = {
+  Excellent: ["#eaf5ef", "#24734e"],
+  Good: ["#edf3f8", "#345b7e"],
+  Average: ["#fbf3e5", "#966a23"],
+  Bad: ["#fbeeee", "#a43d3d"],
+  New: ["#f1f2f5", "#748094"]
+};
+
+function vendorHealth(contactId) {
+  const items = cache.bookings
+    .filter(b => b.contact_id === contactId && ["confirmed", "completed"].includes(b.status))
+    .map(b => ({ b, s: bookingStats(b) }));
+
+  if (!items.length) return null;
+
+  const closed = items.filter(x => x.s.cleared);
+  const closedAgreed = closed.reduce((t, x) => t + x.s.agreed, 0);
+  const shortfall = closed.reduce((t, x) => t + x.s.shortfall, 0);
+  const shortfallPct = closedAgreed > 0 ? shortfall / closedAgreed : 0;
+
+  const collection = Math.round(Math.min(55, 55 * Math.max(0, 1 - 1.5 * shortfallPct) * 1.1));
+  const timing = Math.round(items.reduce((t, x) => t + x.s.points, 0) / items.length);
+
+  const quotedTotal = items.reduce((t, x) => t + x.s.quoted, 0);
+  const agreedTotal = items.reduce((t, x) => t + x.s.agreed, 0);
+  const discount = quotedTotal > 0 ? (quotedTotal - agreedTotal) / quotedTotal : 0;
+  const negRaw = discount <= 0.3 ? 15 : 15 * Math.max(0, 1 - (discount - 0.3) / 0.4);
+  const negotiation = Math.round(Math.min(15, negRaw * 1.1));
+
+  const total = collection + timing + negotiation;
+  const worstStage = Math.max(...items.map(x => x.s.stage));
+
+  const lostCollection = collection < 55
+    ? closed.filter(x => x.s.shortfall > 0.005).map(x =>
+      `"${x.b.booking_name}": paid ${money(x.s.received)} of ${money(x.s.agreed)} agreed. Shortfall ${money(x.s.shortfall)} (${Math.round(x.s.shortfall / x.s.agreed * 100)}%).`)
+    : [];
+
+  const lostTiming = timing < 30
+    ? items.filter(x => x.s.stage > 0).map(x => x.s.cleared
+      ? `"${x.b.booking_name}": paid ${x.s.lateDays} days after the deadline (${STAGE[x.s.stage]}).`
+      : `"${x.b.booking_name}": still unpaid, ${x.s.lateDays} days after the deadline (${STAGE[x.s.stage]} so far).`)
+    : [];
+
+  const lostNegotiation = negotiation < 15
+    ? [`Discount of ${Math.round(discount * 100)}% from the quoted prices (${money(quotedTotal)} → ${money(agreedTotal)}).`]
+    : [];
+
+  return {
+    total, label: bandOf(total), collection, timing, negotiation,
+    discountPct: Math.round(discount * 100), worstStage, count: items.length,
+    lostCollection, lostTiming, lostNegotiation
+  };
+}
+
+function markerButton(id, text, label) {
+  const [bg, fg] = BAND_STYLE[label] || BAND_STYLE.New;
+  return `<button type="button" class="small-button" data-toggle-vendor="${id}"
+    style="background:${bg};color:${fg};border-color:transparent;font-size:11px">${esc(text)} ▾</button>`;
+}
+
+function healthPanel(h, filter) {
+  const row = (title, score, max, lost) => `
+    <div style="display:flex;gap:14px;padding:9px 0;border-bottom:1px solid #e7ebf1;flex-wrap:wrap">
+      <div style="width:110px"><strong>${title}</strong></div>
+      <div style="width:70px">${score} / ${max}</div>
+      <div style="flex:1;min-width:220px">${lost.length
+        ? lost.map(x => `<div style="color:#a43d3d">${esc(x)}</div>`).join("")
+        : `<span style="color:#24734e">✓ Nothing lost</span>`}</div>
+    </div>`;
+
+  const parts = [];
+  if (filter === "all" || filter === "collection") parts.push(row("Collection", h.collection, 55, h.lostCollection));
+  if (filter === "all" || filter === "timing") parts.push(row("Timing", h.timing, 30, h.lostTiming));
+  if (filter === "all" || filter === "negotiation") parts.push(row("Negotiation", h.negotiation, 15, h.lostNegotiation));
+
+  return `<div style="padding:4px 6px 8px">${parts.join("")}</div>`;
+}
+
+/* ---------- RENDER ---------- */
 
 async function render() {
   if (!session || rendering) return;
@@ -243,29 +380,19 @@ async function render() {
     const titles = {
       dashboard: "Dashboard",
       income: "Income",
-      expenses: "Expenses",
-      payments: "Payments",
+      expense: "Expense",
       bookings: "Bookings",
-      contacts: "Contacts",
-      accounts: "Accounts",
-      reports: "Reports",
-      audit: "Audit log",
-      settings: "Settings"
+      vendors: "Vendors"
     };
 
-    $("#page-title").textContent = titles[page] || "Workspace";
+    $("#page-title").textContent = titles[page] || "Dashboard";
 
     const views = {
       dashboard: dashboardView,
-      contacts: contactsView,
+      income: () => entriesView("income"),
+      expense: () => entriesView("expense"),
       bookings: bookingsView,
-      income: () => transactionView("income"),
-      expenses: () => transactionView("expense"),
-      payments: paymentsView,
-      accounts: accountsView,
-      reports: reportsView,
-      audit: auditView,
-      settings: settingsView
+      vendors: vendorsView
     };
 
     $("#page-content").innerHTML = await (views[page] || dashboardView)();
@@ -274,38 +401,49 @@ async function render() {
   }
 }
 
-function outstanding(transaction) {
-  const allocated = cache.payments
-    .filter(p => p.status === "recorded" &&
-      p.payment_type === (transaction.transaction_type === "income" ? "received" : "paid"))
-    .reduce((sum, payment) => {
-      const allocations = payment.payment_allocations || [];
-      return sum + allocations
-        .filter(a => a.financial_transaction_id === transaction.id)
-        .reduce((s, a) => s + Number(a.allocated_amount), 0);
-    }, 0);
+/* ---------- DASHBOARD ---------- */
 
-  return Math.max(0, Number(transaction.amount) - allocated);
+function balances() {
+  const out = { cash: 0, bank: 0, upi: 0 };
+  const typeOf = new Map(cache.accounts.map(a => [a.id, a.account_type]));
+
+  for (const a of cache.accounts) {
+    if (a.account_type in out) out[a.account_type] += Number(a.opening_balance || 0);
+  }
+
+  for (const p of cache.payments) {
+    if (p.status !== "recorded") continue;
+    const t = typeOf.get(p.account_id);
+    if (!(t in out)) continue;
+    out[t] += p.payment_type === "received" ? Number(p.amount) : -Number(p.amount);
+  }
+
+  return out;
 }
 
-/* DASHBOARD */
-
 async function dashboardView() {
-  await loadAllocations();
+  const recorded = cache.payments.filter(p => p.status === "recorded");
+  const moneyIn = recorded.filter(p => p.payment_type === "received")
+    .reduce((s, p) => s + Number(p.amount), 0);
+  const moneyOut = recorded.filter(p => p.payment_type === "paid")
+    .reduce((s, p) => s + Number(p.amount), 0);
 
-  const posted = cache.transactions.filter(t => t.status === "posted");
-  const income = posted.filter(t => t.transaction_type === "income")
-    .reduce((s, t) => s + Number(t.amount), 0);
-  const expenses = posted.filter(t => t.transaction_type === "expense")
-    .reduce((s, t) => s + Number(t.amount), 0);
-  const receivable = posted.filter(t => t.transaction_type === "income")
-    .reduce((s, t) => s + outstanding(t), 0);
-  const payable = posted.filter(t => t.transaction_type === "expense")
-    .reduce((s, t) => s + outstanding(t), 0);
+  const bal = balances();
 
-  const recent = [...cache.transactions]
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-    .slice(0, 6);
+  const pending = cache.bookings
+    .filter(b => b.status === "confirmed")
+    .map(b => ({ b, s: bookingStats(b) }))
+    .filter(x => !x.s.cleared)
+    .sort((a, b) => a.s.deadline.localeCompare(b.s.deadline));
+
+  const toCome = pending.reduce((s, x) => s + x.s.balance, 0);
+
+  const rows = pending.map(({ b, s }) => `<tr>
+    <td><strong>${esc(b.booking_name)}</strong></td>
+    <td>${esc(contactName(b.contact_id))}</td>
+    <td>${money(s.balance)}</td>
+    <td>${timingNote(b, s)}</td>
+  </tr>`).join("");
 
   return `
     <section class="welcome-row">
@@ -318,123 +456,146 @@ async function dashboardView() {
     </section>
 
     <section class="metric-grid">
-      ${metric("INCOME", money(income), "Total income")}
-      ${metric("EXPENSES", money(expenses), "Total expenses")}
-      ${metric("TO COLLECT", money(receivable), "Outstanding receivables")}
-      ${metric("TO PAY", money(payable), "Outstanding payables")}
+      ${metric("MONEY IN", money(moneyIn), "Income received")}
+      ${metric("MONEY OUT", money(moneyOut), "Expenses paid")}
+      ${metric("PROFIT", money(moneyIn - moneyOut), "Money in minus money out")}
+      ${metric("STILL TO COME", money(toCome), "Balance on open bookings")}
     </section>
 
-    <section class="dashboard-columns">
-      <article class="panel">
-        <div class="panel-heading"><h3>Quick actions</h3></div>
-        <div class="shortcut-list">
-          ${shortcut("＋", "New income", "income")}
-          ${shortcut("－", "New expense", "expenses")}
-          ${shortcut("▦", "New booking", "bookings")}
-          ${shortcut("↔", "Record payment", "payments")}
-          ${shortcut("♙", "Add contact", "contacts")}
-        </div>
-      </article>
-
-      <article class="panel">
-        <div class="panel-heading"><h3>Business summary</h3></div>
-        <div class="summary-line"><span>Net result</span><strong>${money(income - expenses)}</strong></div>
-        <div class="summary-line"><span>Total bookings</span><strong>${cache.bookings.length}</strong></div>
-        <div class="summary-line"><span>Active contacts</span><strong>${cache.contacts.filter(c => c.is_active).length}</strong></div>
-        <div class="summary-line"><span>Old drafts to clear</span><strong>${cache.transactions.filter(t => t.status === "draft").length}</strong></div>
-      </article>
+    <section class="metric-grid">
+      ${metric("CASH", money(bal.cash), "In hand")}
+      ${metric("BANK", money(bal.bank), "In the bank")}
+      ${metric("UPI", money(bal.upi), "In UPI")}
+      ${metric("TOTAL", money(bal.cash + bal.bank + bal.upi), "Cash + Bank + UPI")}
     </section>
 
     <section class="content-card">
-      <h3 class="card-title">Recent financial activity</h3>
-      ${table(["Date", "Description", "Type", "Amount", "Status"],
-        recent.map(t => `<tr>
-          <td>${date(t.transaction_date)}</td>
-          <td>${esc(t.description)}</td>
-          <td>${esc(t.transaction_type)}</td>
-          <td>${money(t.amount)}</td>
-          <td>${statusPill(t.status)}</td>
-        </tr>`).join(""))}
-    </section>
-
-    <footer class="page-footer">Figures are based on saved transactions. Payments are tracked separately.</footer>`;
+      <h3 class="card-title">Bookings with a balance pending</h3>
+      ${table(["Booking", "Vendor", "Balance", "Payment timing"], rows, "No pending balances.")}
+    </section>`;
 }
 
-function metric(label, value, note) {
-  return `<article class="metric-card">
-    <div class="metric-top">
-      <span class="metric-icon">◈</span>
-      <span class="metric-caption">${label}</span>
-    </div>
-    <strong class="metric-value">${value}</strong>
-    <span class="metric-note">${note}</span>
-  </article>`;
+/* ---------- INCOME / EXPENSE ---------- */
+
+function entriesView(type) {
+  const isIncome = type === "income";
+
+  const rows = cache.transactions
+    .filter(t => t.transaction_type === type && t.status !== "reversed")
+    .sort((a, b) => String(b.transaction_date).localeCompare(String(a.transaction_date)) ||
+      String(b.created_at).localeCompare(String(a.created_at)))
+    .map(t => {
+      const accountId = cache.accountOf.get(t.id);
+      const accountCell = accountId
+        ? esc(accountName(accountId))
+        : `<span style="color:#a43d3d">${isIncome ? "Not received" : "Not paid"}</span>`;
+
+      const action = t.status === "draft"
+        ? `${statusPill("draft", "draft")} <button class="small-button" data-undo="${t.id}">Delete</button>`
+        : `<button class="small-button" data-undo="${t.id}">Undo</button>`;
+
+      const extra = t.booking_id ? bookingName(t.booking_id) : "—";
+
+      return `<tr>
+        <td>${date(t.transaction_date)}</td>
+        <td><strong>${esc(t.description)}</strong><small>${esc(t.contact_id ? contactName(t.contact_id) : "")}</small></td>
+        <td>${esc(extra)}</td>
+        <td>${accountCell}</td>
+        <td>${money(t.amount)}</td>
+        <td><div class="table-actions">${action}</div></td>
+      </tr>`;
+    }).join("");
+
+  return pageHeader(
+    isIncome ? "Income" : "Expense",
+    isIncome ? "Money that has been received." : "Money that has gone out.",
+    button(isIncome ? "＋ Add income" : "＋ Add expense",
+      isIncome ? "show-income-form" : "show-expense-form", "primary-button")) +
+    `<div class="module-note">Saved entries count straight away. Made a mistake? Click Undo.</div>
+    <div id="entry-form-area"></div>` +
+    table(["Date", "Note", "Booking", isIncome ? "Received into" : "Paid from", "Amount", ""], rows);
 }
 
-function shortcut(icon, label, target) {
-  return `<button class="shortcut-item" type="button" data-goto="${target}">
-    <span class="shortcut-icon">${icon}</span>
-    <span><strong>${label}</strong><small>Open ${target}</small></span>
-    <span>→</span>
-  </button>`;
+function openBookingOptions() {
+  return cache.bookings.filter(x => x.status === "confirmed").map(x => ({
+    value: x.id,
+    label: `${x.booking_name} — ${contactName(x.contact_id)} (balance ${money(bookingStats(x).balance)})`
+  }));
 }
 
-/* CONTACTS */
+function incomeForm(prefillBookingId = "") {
+  const b = cache.bookings.find(x => x.id === prefillBookingId);
+  const balance = b ? bookingStats(b).balance : "";
 
-async function contactsView() {
-  const rows = cache.contacts.map(c => `<tr>
-    <td><strong>${esc(c.name)}</strong><small>${esc(c.email || "")}</small></td>
-    <td>${esc(c.contact_type)}</td>
-    <td>${esc(c.phone || "—")}</td>
-    <td>${c.is_active ? "Active" : "Inactive"}</td>
-    <td><button class="small-button" data-edit-contact="${c.id}">Edit</button></td>
-  </tr>`).join("");
-
-  return pageHeader("Contacts", "Customers, vendors, suppliers, sponsors and malls.",
-    button("＋ Add contact", "show-contact-form", "primary-button")) +
-    `<div id="contact-form-area"></div>` +
-    table(["Name / Email", "Type", "Phone", "Status", ""], rows);
-}
-
-function contactForm(existing = null) {
-  const c = existing || {};
-
-  return formCard(existing ? "Edit contact" : "New contact",
-    `<input type="hidden" name="id" value="${esc(c.id || "")}">
-    ${input("Contact name", "name", "text", c.name || "", true)}
-    ${select("Contact type", "contact_type", ["customer", "vendor", "both"], c.contact_type || "customer", true)}
-    ${input("Phone", "phone", "tel", c.phone || "")}
-    ${input("Email", "email", "email", c.email || "")}
-    ${input("Address", "address", "text", c.address || "")}
-    ${textarea("Notes", "notes", c.notes || "")}
-    <div>
-      <label>Active</label>
-      <select name="is_active">
-        <option value="true" ${c.is_active !== false ? "selected" : ""}>Yes</option>
-        <option value="false" ${c.is_active === false ? "selected" : ""}>No</option>
+  return formCard(b ? `Add payment — ${esc(b.booking_name)}` : "New income",
+    `${input("Date", "transaction_date", "date", today(), true)}
+    ${input("Amount (₹)", "amount", "number", balance, true, 'min="0.01" step="0.01"')}
+    ${select("Received into", "account_id", accountOptions(), "", true, "Choose Cash, Bank or UPI")}
+    ${input("Note", "description", "text", b ? "Payment — " + b.booking_name : "", true)}
+    ${select("Booking (optional)", "booking_id", openBookingOptions(), b ? b.id : "", false, "None")}
+    <div class="final-row ${b ? "" : "hidden"}">
+      <label>Is this the last payment for the booking?</label>
+      <select name="final">
+        <option value="more">No, more to come</option>
+        <option value="final">Yes, final payment</option>
       </select>
-    </div>`, "contact-form");
+    </div>`,
+    "income-form");
 }
 
-/* BOOKINGS */
+function expenseForm() {
+  const bookings = cache.bookings.filter(x => x.status !== "cancelled")
+    .map(x => ({ value: x.id, label: x.booking_name }));
+
+  return formCard("New expense",
+    `${input("Date", "transaction_date", "date", today(), true)}
+    ${input("Amount (₹)", "amount", "number", "", true, 'min="0.01" step="0.01"')}
+    ${select("Paid from", "account_id", accountOptions(), "", true, "Choose Cash, Bank or UPI")}
+    ${input("Note", "description", "text", "", true)}
+    ${select("Vendor (optional)", "contact_id", contactOptions(), "", false, "None")}
+    ${select("Booking (optional)", "booking_id", bookings, "", false, "None")}`,
+    "expense-form");
+}
+
+/* ---------- BOOKINGS ---------- */
 
 async function bookingsView() {
   const rows = [...cache.bookings]
     .sort((a, b) => String(b.booking_date).localeCompare(String(a.booking_date)))
-    .map(b => `<tr>
-      <td><strong>${esc(b.booking_name)}</strong><small>${esc(b.event_name || "")}</small></td>
-      <td>${esc(contactName(b.contact_id))}</td>
-      <td>${esc(b.mall_name || "—")}</td>
-      <td>${date(b.booking_date)}</td>
-      <td>${money(b.agreed_amount)}</td>
-      <td>${statusPill(b.status)}</td>
-      <td><button class="small-button" data-edit-booking="${b.id}">Edit</button></td>
-    </tr>`).join("");
+    .map(b => {
+      const s = bookingStats(b);
 
-  return pageHeader("Bookings", "Record each event, stall, sponsorship or vendor booking separately.",
+      let pill;
+      if (b.status === "completed") pill = statusPill("completed", "Complete");
+      else if (b.status === "cancelled") pill = statusPill("cancelled", "Cancelled");
+      else if (b.status === "enquiry") pill = statusPill("enquiry", "Enquiry");
+      else if (s.cleared) pill = statusPill("completed", "Complete");
+      else if (s.received > 0) pill = statusPill("draft", "Part-paid");
+      else pill = statusPill("confirmed", "Confirmed");
+
+      const quotedNote = s.quoted !== s.agreed ? `<small>Quoted ${money(s.quoted)}</small>` : "";
+      const canPay = b.status === "confirmed" && !s.cleared;
+
+      return `<tr>
+        <td><strong>${esc(b.booking_name)}</strong><small>${esc(b.mall_name || "")}</small></td>
+        <td>${esc(contactName(b.contact_id))}</td>
+        <td>${date(b.booking_date)}</td>
+        <td>${money(s.agreed)}${quotedNote}</td>
+        <td>${money(s.received)}</td>
+        <td>${money(s.balance)}</td>
+        <td>${pill}${timingNote(b, s)}</td>
+        <td><div class="table-actions">
+          ${canPay ? `<button class="small-button" data-add-payment="${b.id}">Add payment</button>` : ""}
+          <button class="small-button" data-view-payments="${b.id}">Payments</button>
+          <button class="small-button" data-edit-booking="${b.id}">Edit</button>
+        </div></td>
+      </tr>`;
+    }).join("");
+
+  return pageHeader("Bookings", "Each booking is a vendor who will pay you over time.",
     button("＋ New booking", "show-booking-form", "primary-button")) +
     `<div id="booking-form-area"></div>` +
-    table(["Booking", "Contact", "Venue / Mall", "Booking date", "Agreed amount", "Status", ""], rows);
+    table(["Booking", "Vendor", "Booking date", "Agreed", "Received", "Balance", "Status", ""], rows);
 }
 
 function bookingForm(existing = null) {
@@ -442,235 +603,117 @@ function bookingForm(existing = null) {
 
   return formCard(existing ? "Edit booking" : "New booking",
     `<input type="hidden" name="id" value="${esc(b.id || "")}">
-    ${input("Booking name", "booking_name", "text", b.booking_name || "", true)}
-    ${input("Event name", "event_name", "text", b.event_name || "")}
-    ${select("Customer / contact", "contact_id", contactOptions(), b.contact_id || "")}
+    ${select("Vendor", "contact_id", contactOptions(), b.contact_id || "", false, "Choose a vendor")}
+    ${input("Or add a new vendor", "new_vendor", "text", "")}
+    ${input("Booking name (e.g. Winter Mall Stall 4)", "booking_name", "text", b.booking_name || "", true)}
     ${input("Mall / venue", "mall_name", "text", b.mall_name || "")}
     ${input("Booking date", "booking_date", "date", b.booking_date || today(), true)}
-    ${input("Event start date", "event_start_date", "date", b.event_start_date || "")}
-    ${input("Event end date", "event_end_date", "date", b.event_end_date || "")}
-    ${input("Quoted amount (₹)", "quoted_amount", "number", b.quoted_amount ?? "0", true, 'min="0" step="0.01"')}
-    ${input("Discount (₹)", "discount_amount", "number", b.discount_amount ?? "0", true, 'min="0" step="0.01"')}
-    ${input("Agreed amount (₹)", "agreed_amount", "number", b.agreed_amount ?? "0", true, 'min="0" step="0.01"')}
-    ${select("Status", "status", ["enquiry", "confirmed", "completed", "cancelled"], b.status || "confirmed", true)}
+    ${select("Status", "status", [
+      { value: "enquiry", label: "Enquiry" },
+      { value: "confirmed", label: "Confirmed" },
+      { value: "completed", label: "Complete" },
+      { value: "cancelled", label: "Cancelled" }
+    ], b.status || "confirmed", true)}
+    ${input("Quoted amount (₹)", "quoted_amount", "number", b.quoted_amount ?? "", true, 'min="0" step="0.01"')}
+    ${input("Agreed amount (₹)", "agreed_amount", "number", b.agreed_amount ?? "", true, 'min="0" step="0.01"')}
     ${textarea("Notes", "notes", b.notes || "")}
-    <div class="full"><p class="muted">Agreed amount must equal quoted amount minus discount.</p></div>`,
+    <div class="full"><p class="muted">Booking date is the day the price was agreed and the stall confirmed. The vendor has 7 days from this date to pay. For an enquiry, set the status to Enquiry and update the date when the price is agreed.</p></div>`,
     "booking-form");
 }
 
-/* INCOME AND EXPENSES */
-
-async function transactionView(type) {
-  const isIncome = type === "income";
+function showBookingPayments(id) {
+  const b = cache.bookings.find(x => x.id === id);
+  if (!b) return;
 
   const rows = cache.transactions
-    .filter(t => t.transaction_type === type)
-    .sort((a, b) => String(b.transaction_date).localeCompare(String(a.transaction_date)))
-    .map(t => `<tr>
-      <td>${date(t.transaction_date)}</td>
-      <td><strong>${esc(t.description)}</strong><small>${esc(contactName(t.contact_id))}</small></td>
-      <td>${esc(categoryName(t.category_id))}</td>
-      <td>${esc(bookingName(t.booking_id))}</td>
-      <td>${money(t.amount)}</td>
-      <td>${statusPill(t.status)}</td>
-      <td><div class="table-actions">
-        ${t.status === "draft" ? `
-          <button class="small-button" data-post="${t.id}">Post</button>
-          <button class="small-button" data-edit-tx="${t.id}">Edit</button>
-          <button class="small-button" data-delete-tx="${t.id}">Delete</button>` : ""}
-        ${t.status === "posted" ? `<button class="small-button" data-reverse-tx="${t.id}">Reverse</button>` : ""}
-      </div></td>
-    </tr>`).join("");
-
-  return pageHeader(isIncome ? "Income & receivables" : "Expenses & payables",
-    isIncome
-      ? "Record income when earned, even if payment is due later."
-      : "Record expenses when incurred, even if the vendor is not yet paid.",
-    button(isIncome ? "＋ Add income" : "＋ Add expense", "show-tx-form", "primary-button")) +
-    `<div class="module-note">Saved records count straight away. To fix a mistake, click Reverse and enter it again.</div>
-    <div id="tx-form-area"></div>` +
-    table(["Date", "Description / Contact", "Category", "Booking", "Amount", "Status", "Actions"], rows);
-}
-
-function transactionForm(type, existing = null) {
-  const t = existing || {};
-
-  return formCard(existing ? "Edit draft" : "New " + type,
-    `<input type="hidden" name="id" value="${esc(t.id || "")}">
-    ${input("Description", "description", "text", t.description || "", true)}
-    ${input("Date", "transaction_date", "date", t.transaction_date || today(), true)}
-    ${select("Category", "category_id", categoryOptions(type), t.category_id || "")}
-    ${select("Contact", "contact_id", contactOptions(), t.contact_id || "")}
-    ${select("Booking", "booking_id", bookingOptions(), t.booking_id || "")}
-    ${input("Amount (₹)", "amount", "number", t.amount || "", true, 'min="0.01" step="0.01"')}`,
-    "tx-form");
-}
-
-/* PAYMENTS */
-
-async function paymentsView() {
-  await loadAllocations();
-
-  const rows = [...cache.payments]
-    .sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date))
-    .map(p => {
-      const allocated = (p.payment_allocations || [])
-        .reduce((s, a) => s + Number(a.allocated_amount), 0);
-
+    .filter(t => t.booking_id === id && t.transaction_type === "income" && t.status === "posted")
+    .sort((a, c) => String(a.transaction_date).localeCompare(String(c.transaction_date)))
+    .map(t => {
+      const accountId = cache.accountOf.get(t.id);
       return `<tr>
-        <td>${date(p.payment_date)}</td>
-        <td>${p.payment_type === "received" ? "Received" : "Paid"}</td>
-        <td>${esc(contactName(p.contact_id))}</td>
-        <td>${esc(accountName(p.account_id))}</td>
-        <td>${money(p.amount)}</td>
-        <td>${money(allocated)}</td>
-        <td>${statusPill(p.status)}</td>
-        <td>${p.status === "recorded" ? `<button class="small-button" data-reverse-payment="${p.id}">Reverse</button>` : ""}</td>
+        <td>${date(t.transaction_date)}</td>
+        <td>${esc(t.description)}</td>
+        <td>${accountId ? esc(accountName(accountId)) : '<span style="color:#a43d3d">Not received</span>'}</td>
+        <td>${money(t.amount)}</td>
+        <td><button class="small-button" data-undo="${t.id}">Undo</button></td>
       </tr>`;
     }).join("");
 
-  return pageHeader("Payments", "Record money received and money paid. Allocate payments to saved income or expenses.",
-    button("＋ Record payment", "show-payment-form", "primary-button")) +
-    `<div class="module-note">Payments affect cash/bank/UPI and receivables/payables. They do not create income or expenses a second time. Refund workflows are not enabled yet.</div>
-    <div id="payment-form-area"></div>` +
-    table(["Date", "Type", "Contact", "Account", "Amount", "Allocated", "Status", ""], rows);
+  showForm("booking-form-area",
+    `<h3 class="card-title" style="margin:6px 2px 10px">Payments for "${esc(b.booking_name)}"</h3>` +
+    table(["Date", "Note", "Received into", "Amount", ""], rows, "No payments yet."));
 }
 
-async function paymentForm() {
-  await loadAllocations();
+/* ---------- VENDORS ---------- */
 
-  return formCard("Record a payment",
-    `${select("Payment type", "payment_type", ["received", "paid"], "received", true)}
-    ${input("Payment date", "payment_date", "date", today(), true)}
-    ${input("Amount (₹)", "amount", "number", "", true, 'min="0.01" step="0.01"')}
-    ${select("Cash / bank / UPI account", "account_id", accountOptions(), "", true)}
-    ${select("Payment method", "payment_method", ["cash", "upi", "bank", "other"], "upi", true)}
-    ${select("Contact", "contact_id", contactOptions())}
-    ${select("Booking", "booking_id", bookingOptions())}
-    ${input("Transaction reference", "transaction_reference")}
-    ${textarea("Notes", "notes")}
-    <div class="full">
-      <label>Allocate to an income or expense (optional)</label>
-      <select name="allocation_transaction">
-        <option value="">Leave unallocated</option>
-        ${cache.transactions.filter(t => t.status === "posted").map(t =>
-          `<option value="${t.id}">${esc(t.description)} — ${t.transaction_type} — ${money(t.amount)}</option>`
-        ).join("")}
-      </select>
-    </div>
-    ${input("Allocation amount (₹)", "allocation_amount", "number", "", false, 'min="0.01" step="0.01"')}
-    <div class="full muted">If no transaction is selected, the payment will remain unallocated.</div>`,
-    "payment-form");
-}
+async function vendorsView() {
+  const all = cache.contacts.filter(c => c.is_active)
+    .map(c => ({ c, h: vendorHealth(c.id) }));
 
-/* ACCOUNTS */
+  let list;
+  if (vendorFilter === "collection") {
+    list = all.filter(v => v.h && v.h.collection < 55).sort((a, b) => a.h.collection - b.h.collection);
+  } else if (vendorFilter === "timing") {
+    list = all.filter(v => v.h && v.h.timing < 30).sort((a, b) => a.h.timing - b.h.timing);
+  } else if (vendorFilter === "negotiation") {
+    list = all.filter(v => v.h && v.h.negotiation < 15).sort((a, b) => b.h.discountPct - a.h.discountPct);
+  } else {
+    list = [...all].sort((a, b) => (a.h ? a.h.total : 1000) - (b.h ? b.h.total : 1000));
+  }
 
-async function accountsView() {
-  const { data: lines, error } = await db.from("journal_lines")
-    .select("account_id,debit,credit")
-    .eq("workspace_id", WORKSPACE_ID);
+  const rows = list.map(({ c, h }) => {
+    let marker;
 
-  if (error) throw error;
+    if (!h) {
+      const [bg, fg] = BAND_STYLE.New;
+      marker = `<span class="status-pill" style="background:${bg};color:${fg};border-color:transparent">New · no bookings yet</span>`;
+    } else if (vendorFilter === "collection") {
+      marker = markerButton(c.id, `${bandOf(h.collection / 55 * 100)} · ${h.collection}/55`, bandOf(h.collection / 55 * 100));
+    } else if (vendorFilter === "timing") {
+      marker = markerButton(c.id, `${STAGE[h.worstStage]} · ${h.timing}/30`, bandOf(h.timing / 30 * 100));
+    } else if (vendorFilter === "negotiation") {
+      marker = markerButton(c.id, `${h.negotiation}/15 · ${h.discountPct}% off`, bandOf(h.negotiation / 15 * 100));
+    } else {
+      marker = markerButton(c.id, `${h.label} · ${h.total}`, h.label);
+    }
 
-  const rows = cache.accounts.map(a => {
-    const relevant = (lines || []).filter(l => l.account_id === a.id);
-    const debit = relevant.reduce((s, l) => s + Number(l.debit), 0);
-    const credit = relevant.reduce((s, l) => s + Number(l.credit), 0);
-    const debitNormal = ["asset", "expense", "cash", "bank", "upi", "receivable"].includes(a.account_type);
-    const balance = debitNormal ? debit - credit : credit - debit;
+    const panel = h && openVendors.has(c.id)
+      ? `<tr><td colspan="4" style="background:#fafbfc">${healthPanel(h, vendorFilter)}</td></tr>`
+      : "";
 
     return `<tr>
-      <td><strong>${esc(a.name)}</strong></td>
-      <td>${esc(a.account_type)}</td>
-      <td>${a.is_active ? "Active" : "Inactive"}</td>
-      <td>${money(balance)}</td>
-    </tr>`;
+      <td><strong>${esc(c.name)}</strong><small>${esc(c.phone || "")}</small></td>
+      <td>${h ? h.count : 0}</td>
+      <td>${marker}</td>
+      <td><button class="small-button" data-edit-contact="${c.id}">Edit</button></td>
+    </tr>${panel}`;
   }).join("");
 
-  return pageHeader("Accounts", "Account balances calculated from journal entries.") +
-    table(["Account", "Type", "Status", "Balance"], rows);
+  const filters = [
+    ["all", "All"], ["collection", "Collection"],
+    ["timing", "Timing"], ["negotiation", "Negotiation"]
+  ].map(([key, label]) =>
+    `<button type="button" class="${vendorFilter === key ? "primary-button" : "secondary-button"}"
+      data-vfilter="${key}">${label}</button>`).join("");
+
+  return pageHeader("Vendors", "Click a marker to see where a vendor lost points.",
+    button("＋ Add vendor", "show-vendor-form", "primary-button")) +
+    `<div class="module-actions" style="margin-bottom:16px">${filters}</div>
+    <div id="vendor-form-area"></div>` +
+    table(["Vendor", "Bookings", "Health", ""], rows, "No vendors to show here.");
 }
 
-/* REPORTS */
+function vendorForm(existing = null) {
+  const c = existing || {};
 
-async function reportsView() {
-  const posted = cache.transactions.filter(t => t.status === "posted");
-  const income = posted.filter(t => t.transaction_type === "income");
-  const expenses = posted.filter(t => t.transaction_type === "expense");
-
-  const group = arr => arr.reduce((map, t) => {
-    const key = categoryName(t.category_id);
-    map[key] = (map[key] || 0) + Number(t.amount);
-    return map;
-  }, {});
-
-  const i = group(income);
-  const e = group(expenses);
-
-  const rows = Object.keys({ ...i, ...e }).sort().map(k =>
-    `<tr>
-      <td>${esc(k)}</td>
-      <td>${money(i[k] || 0)}</td>
-      <td>${money(e[k] || 0)}</td>
-      <td>${money((i[k] || 0) - (e[k] || 0))}</td>
-    </tr>`).join("");
-
-  const totalI = income.reduce((s, t) => s + Number(t.amount), 0);
-  const totalE = expenses.reduce((s, t) => s + Number(t.amount), 0);
-
-  return pageHeader("Reports", "Basic accrual-based income and expense summary.") +
-    `<div class="module-note">This report groups saved transactions by category. Categories are reporting labels, not separate ledger accounts.</div>
-    <section class="metric-grid">
-      ${metric("TOTAL INCOME", money(totalI), "Income")}
-      ${metric("TOTAL EXPENSES", money(totalE), "Expenses")}
-      ${metric("NET RESULT", money(totalI - totalE), "Income minus expenses")}
-      ${metric("TRANSACTIONS", posted.length, "Counted transactions")}
-    </section>` +
-    table(["Category", "Income", "Expenses", "Net"], rows);
+  return formCard(existing ? "Edit vendor" : "New vendor",
+    `<input type="hidden" name="id" value="${esc(c.id || "")}">
+    ${input("Vendor name", "name", "text", c.name || "", true)}
+    ${input("Phone", "phone", "tel", c.phone || "")}`,
+    "vendor-form");
 }
 
-/* AUDIT LOG */
-
-async function auditView() {
-  const { data, error } = await db.from("audit_log")
-    .select("*")
-    .eq("workspace_id", WORKSPACE_ID)
-    .order("created_at", { ascending: false })
-    .limit(200);
-
-  if (error) throw error;
-
-  const rows = (data || []).map(a => `<tr>
-    <td>${date(a.created_at)}</td>
-    <td>${esc(a.table_name)}</td>
-    <td>${esc(a.action)}</td>
-    <td>${esc(a.changed_by || "System")}</td>
-    <td>${esc(a.record_id)}</td>
-  </tr>`).join("");
-
-  return pageHeader("Audit log", "Recent recorded changes to workspace records.") +
-    table(["Date", "Table", "Action", "Changed by", "Record ID"], rows);
-}
-
-/* SETTINGS */
-
-async function settingsView() {
-  const rows = cache.categories.map(c => `<tr>
-    <td>${esc(c.name)}</td>
-    <td>${esc(c.category_type)}</td>
-    <td>${c.is_active ? "Active" : "Inactive"}</td>
-    <td><button class="small-button" data-toggle-category="${c.id}">${c.is_active ? "Deactivate" : "Activate"}</button></td>
-  </tr>`).join("");
-
-  return pageHeader("Settings", "Manage income and expense categories.") +
-    formCard("Add category",
-      `${input("Category name", "name", "text", "", true)}
-      ${select("Category type", "category_type", ["income", "expense"], "income", true)}`,
-      "category-form") +
-    table(["Category", "Type", "Status", ""], rows);
-}
-
-/* FORM SUBMISSION */
+/* ---------- SAVING ---------- */
 
 function formData(form) {
   return Object.fromEntries(new FormData(form).entries());
@@ -680,35 +723,138 @@ function nullable(value) {
   return value === "" || value === undefined ? null : value;
 }
 
-function numeric(value) {
-  return Number(value);
-}
+async function createEntry({ type, entryDate, amount, description, accountId, contactId, bookingId }) {
+  const { data: created, error: insertError } = await db
+    .from("financial_transactions")
+    .insert({
+      workspace_id: WORKSPACE_ID,
+      transaction_type: type,
+      transaction_date: entryDate,
+      description,
+      amount,
+      category_id: null,
+      contact_id: contactId,
+      booking_id: bookingId,
+      status: "draft",
+      created_by: session.user.id
+    })
+    .select("id")
+    .single();
 
-async function saveContact(form) {
-  const f = formData(form);
-  const id = f.id;
+  if (insertError) throw insertError;
 
-  const payload = {
-    workspace_id: WORKSPACE_ID,
-    name: f.name.trim(),
-    contact_type: f.contact_type,
-    phone: nullable(f.phone),
-    email: nullable(f.email),
-    address: nullable(f.address),
-    notes: nullable(f.notes),
-    is_active: f.is_active === "true"
-  };
+  const id = created.id;
 
-  if (id) {
-    const { error } = await db.from("contacts").update(payload)
-      .eq("id", id).eq("workspace_id", WORKSPACE_ID);
-    if (error) throw error;
-  } else {
-    const { error } = await db.from("contacts").insert(payload);
-    if (error) throw error;
+  const { error: postError } = await db.rpc("post_financial_transaction", {
+    p_transaction_id: id
+  });
+
+  if (postError) {
+    await db.from("financial_transactions").delete()
+      .eq("id", id).eq("workspace_id", WORKSPACE_ID).eq("status", "draft");
+    throw postError;
   }
 
-  notify(id ? "Contact updated." : "Contact added.");
+  const method = cache.accounts.find(a => a.id === accountId)?.account_type || "other";
+
+  const { error: payError } = await db.rpc("record_payment", {
+    p_workspace_id: WORKSPACE_ID,
+    p_payment_type: type === "income" ? "received" : "paid",
+    p_amount: amount,
+    p_account_id: accountId,
+    p_payment_method: method,
+    p_payment_date: new Date(entryDate + "T12:00:00+05:30").toISOString(),
+    p_contact_id: contactId,
+    p_booking_id: bookingId,
+    p_transaction_reference: null,
+    p_notes: null,
+    p_allocations: [{ transaction_id: id, amount }]
+  });
+
+  if (payError) {
+    const { error: cleanupError } = await db.rpc("reverse_financial_transaction", {
+      p_transaction_id: id
+    });
+
+    throw new Error(cleanupError
+      ? `Could not record the money (${payError.message}) and the entry could not be cleaned up. Please check the ${type} page.`
+      : payError.message);
+  }
+
+  return id;
+}
+
+async function saveIncome(form) {
+  const f = formData(form);
+  const amount = round2(f.amount);
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Enter an amount greater than zero.");
+  }
+
+  let booking = null;
+  let stats = null;
+
+  if (f.booking_id) {
+    booking = cache.bookings.find(b => b.id === f.booking_id);
+    if (!booking) throw new Error("Booking not found.");
+    stats = bookingStats(booking);
+
+    if (amount > stats.balance + 0.005) {
+      throw new Error(`This is more than the balance left (${money(stats.balance)}). Edit the agreed amount first if it has changed.`);
+    }
+  }
+
+  await createEntry({
+    type: "income",
+    entryDate: f.transaction_date,
+    amount,
+    description: f.description.trim(),
+    accountId: f.account_id,
+    contactId: booking ? booking.contact_id : null,
+    bookingId: booking ? booking.id : null
+  });
+
+  if (booking) {
+    const closes = f.final === "final" || stats.received + amount >= stats.agreed - 0.005;
+
+    if (closes) {
+      const { error } = await db.from("bookings")
+        .update({ status: "completed" })
+        .eq("id", booking.id)
+        .eq("workspace_id", WORKSPACE_ID);
+
+      if (error) {
+        notify("Payment saved, but the booking could not be closed: " + error.message, true);
+        await refresh();
+        return;
+      }
+    }
+  }
+
+  notify("Income saved.");
+  await refresh();
+}
+
+async function saveExpense(form) {
+  const f = formData(form);
+  const amount = round2(f.amount);
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Enter an amount greater than zero.");
+  }
+
+  await createEntry({
+    type: "expense",
+    entryDate: f.transaction_date,
+    amount,
+    description: f.description.trim(),
+    accountId: f.account_id,
+    contactId: nullable(f.contact_id),
+    bookingId: nullable(f.booking_id)
+  });
+
+  notify("Expense saved.");
   await refresh();
 }
 
@@ -716,31 +862,50 @@ async function saveBooking(form) {
   const f = formData(form);
   const id = f.id;
 
-  const quoted = numeric(f.quoted_amount);
-  const discount = numeric(f.discount_amount);
-  const agreed = numeric(f.agreed_amount);
+  const quoted = round2(f.quoted_amount);
+  const agreed = round2(f.agreed_amount);
 
-  if (quoted < 0 || discount < 0 || agreed < 0 ||
-      Math.abs(quoted - discount - agreed) > 0.005) {
-    throw new Error("Agreed amount must equal quoted amount minus discount.");
+  if (!Number.isFinite(quoted) || !Number.isFinite(agreed) || quoted < 0 || agreed < 0) {
+    throw new Error("Enter valid quoted and agreed amounts.");
   }
 
-  if (f.event_start_date && f.event_end_date &&
-      f.event_end_date < f.event_start_date) {
-    throw new Error("Event end date cannot be before event start date.");
+  if (agreed > quoted + 0.005) {
+    throw new Error("The agreed amount cannot be more than the quoted amount.");
+  }
+
+  let contactId = nullable(f.contact_id);
+  const newVendor = (f.new_vendor || "").trim();
+
+  if (!contactId && !newVendor) {
+    throw new Error("Choose a vendor or type a new vendor name.");
+  }
+
+  if (newVendor) {
+    const existing = cache.contacts.find(c => c.name.trim().toLowerCase() === newVendor.toLowerCase());
+
+    if (existing) {
+      contactId = existing.id;
+    } else {
+      const { data, error } = await db.from("contacts").insert({
+        workspace_id: WORKSPACE_ID,
+        name: newVendor,
+        contact_type: "vendor",
+        is_active: true
+      }).select("id").single();
+
+      if (error) throw error;
+      contactId = data.id;
+    }
   }
 
   const payload = {
     workspace_id: WORKSPACE_ID,
     booking_name: f.booking_name.trim(),
-    event_name: nullable(f.event_name),
-    contact_id: nullable(f.contact_id),
+    contact_id: contactId,
     mall_name: nullable(f.mall_name),
     booking_date: f.booking_date,
-    event_start_date: nullable(f.event_start_date),
-    event_end_date: nullable(f.event_end_date),
     quoted_amount: quoted,
-    discount_amount: discount,
+    discount_amount: round2(quoted - agreed),
     agreed_amount: agreed,
     status: f.status,
     notes: nullable(f.notes)
@@ -760,225 +925,86 @@ async function saveBooking(form) {
   await refresh();
 }
 
-async function saveTransaction(form) {
+async function saveVendor(form) {
   const f = formData(form);
   const id = f.id;
-  const amount = numeric(f.amount);
+  const name = f.name.trim();
 
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error("Enter a valid amount greater than zero.");
-  }
-
-  const payload = {
-    workspace_id: WORKSPACE_ID,
-    transaction_type: page === "income" ? "income" : "expense",
-    transaction_date: f.transaction_date,
-    description: f.description.trim(),
-    amount,
-    category_id: nullable(f.category_id),
-    contact_id: nullable(f.contact_id),
-    booking_id: nullable(f.booking_id)
-  };
+  if (!name) throw new Error("Enter the vendor's name.");
 
   if (id) {
-    // Editing an old draft: it stays a draft until you click Post.
-    const { error } = await db.from("financial_transactions")
-      .update(payload)
-      .eq("id", id)
-      .eq("workspace_id", WORKSPACE_ID)
-      .eq("status", "draft");
-
+    const { error } = await db.from("contacts")
+      .update({ name, phone: nullable(f.phone) })
+      .eq("id", id).eq("workspace_id", WORKSPACE_ID);
     if (error) throw error;
-
-    notify("Draft updated.");
-    await refresh();
-    return;
-  }
-
-  // New record: save, then post automatically.
-  payload.status = "draft";
-  payload.created_by = session.user.id;
-
-  const { data: created, error: insertError } = await db
-    .from("financial_transactions")
-    .insert(payload)
-    .select("id")
-    .single();
-
-  if (insertError) throw insertError;
-
-  const { error: postError } = await db.rpc("post_financial_transaction", {
-    p_transaction_id: created.id
-  });
-
-  if (postError) {
-    // Remove the half-saved draft so nothing is left in limbo.
-    await db.from("financial_transactions")
-      .delete()
-      .eq("id", created.id)
-      .eq("workspace_id", WORKSPACE_ID)
-      .eq("status", "draft");
-
-    throw postError;
-  }
-
-  notify("Saved.");
-  await refresh();
-}
-
-async function savePayment(form) {
-  const f = formData(form);
-  const amount = numeric(f.amount);
-
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error("Enter a valid payment amount.");
-  }
-
-  const allocations = [];
-
-  if (f.allocation_transaction) {
-    const transaction = cache.transactions.find(t => t.id === f.allocation_transaction);
-
-    if (!transaction || transaction.status !== "posted") {
-      throw new Error("Select a valid transaction.");
-    }
-
-    const expectedType = f.payment_type === "received" ? "income" : "expense";
-
-    if (transaction.transaction_type !== expectedType) {
-      throw new Error("The selected transaction does not match the payment type.");
-    }
-
-    const allocationAmount = f.allocation_amount === ""
-      ? amount
-      : numeric(f.allocation_amount);
-
-    if (!Number.isFinite(allocationAmount) || allocationAmount <= 0) {
-      throw new Error("Enter a valid allocation amount.");
-    }
-
-    if (allocationAmount > amount) {
-      throw new Error("Allocation cannot exceed the payment amount.");
-    }
-
-    allocations.push({
-      transaction_id: transaction.id,
-      amount: allocationAmount
+  } else {
+    const { error } = await db.from("contacts").insert({
+      workspace_id: WORKSPACE_ID,
+      name,
+      contact_type: "vendor",
+      phone: nullable(f.phone),
+      is_active: true
     });
-  } else if (f.allocation_amount !== "") {
-    throw new Error("Select a transaction before entering an allocation amount.");
+    if (error) throw error;
   }
 
-  const paymentDate = new Date(f.payment_date + "T12:00:00+05:30").toISOString();
-
-  const { error } = await db.rpc("record_payment", {
-    p_workspace_id: WORKSPACE_ID,
-    p_payment_type: f.payment_type,
-    p_amount: amount,
-    p_account_id: f.account_id,
-    p_payment_method: f.payment_method,
-    p_payment_date: paymentDate,
-    p_contact_id: nullable(f.contact_id),
-    p_booking_id: nullable(f.booking_id),
-    p_transaction_reference: nullable(f.transaction_reference),
-    p_notes: nullable(f.notes),
-    p_allocations: allocations
-  });
-
-  if (error) throw error;
-
-  notify("Payment recorded successfully.");
+  notify(id ? "Vendor updated." : "Vendor added.");
   await refresh();
 }
 
-async function saveCategory(form) {
-  const f = formData(form);
+async function undoEntry(id) {
+  const tx = cache.transactions.find(t => t.id === id);
+  if (!tx) return;
 
-  const { error } = await db.from("categories").insert({
-    workspace_id: WORKSPACE_ID,
-    name: f.name.trim(),
-    category_type: f.category_type,
-    is_active: true
-  });
+  const message = tx.status === "draft"
+    ? "Delete this draft entry?"
+    : "Undo this entry? It will stop counting.";
 
-  if (error) throw error;
+  if (!confirm(message)) return;
 
-  notify("Category added.");
+  try {
+    if (tx.status === "draft") {
+      const { error } = await db.from("financial_transactions").delete()
+        .eq("id", id).eq("workspace_id", WORKSPACE_ID).eq("status", "draft");
+      if (error) throw error;
+    } else {
+      const paymentIds = [...new Set(
+        cache.allocations.filter(a => a.financial_transaction_id === id).map(a => a.payment_id)
+      )].filter(pid => cache.payments.find(p => p.id === pid)?.status === "recorded");
+
+      for (const pid of paymentIds) {
+        if (cache.allocations.some(a => a.payment_id === pid && a.financial_transaction_id !== id)) {
+          throw new Error("This payment is shared with other entries, so it cannot be undone here.");
+        }
+      }
+
+      for (const pid of paymentIds) {
+        const { error } = await db.rpc("reverse_payment", { p_payment_id: pid });
+        if (error) throw error;
+      }
+
+      const { error } = await db.rpc("reverse_financial_transaction", { p_transaction_id: id });
+      if (error) throw error;
+
+      const booking = cache.bookings.find(b => b.id === tx.booking_id);
+
+      if (booking && tx.transaction_type === "income" && booking.status === "completed") {
+        const { error: bookingError } = await db.from("bookings")
+          .update({ status: "confirmed" })
+          .eq("id", booking.id).eq("workspace_id", WORKSPACE_ID);
+        if (bookingError) throw bookingError;
+      }
+    }
+  } catch (error) {
+    await refresh().catch(() => {});
+    throw error;
+  }
+
+  notify("Done.");
   await refresh();
 }
 
-/* RECORD ACTIONS */
-
-async function postTransaction(id) {
-  if (!confirm("Post this old draft? After posting it counts in your totals and can only be reversed, not edited or deleted.")) return;
-
-  const { error } = await db.rpc("post_financial_transaction", {
-    p_transaction_id: id
-  });
-
-  if (error) throw error;
-
-  notify("Transaction posted.");
-  await refresh();
-}
-
-async function reverseTransaction(id) {
-  if (!confirm("Reverse this transaction? It will stop counting in your totals. This cannot be undone.")) return;
-
-  const { error } = await db.rpc("reverse_financial_transaction", {
-    p_transaction_id: id
-  });
-
-  if (error) throw error;
-
-  notify("Transaction reversed.");
-  await refresh();
-}
-
-async function reversePayment(id) {
-  if (!confirm("Reverse this payment? It will stop counting. This cannot be undone.")) return;
-
-  const { error } = await db.rpc("reverse_payment", {
-    p_payment_id: id
-  });
-
-  if (error) throw error;
-
-  notify("Payment reversed.");
-  await refresh();
-}
-
-async function deleteDraft(id) {
-  if (!confirm("Delete this draft transaction? This cannot be undone.")) return;
-
-  const { error } = await db.from("financial_transactions")
-    .delete()
-    .eq("id", id)
-    .eq("workspace_id", WORKSPACE_ID)
-    .eq("status", "draft");
-
-  if (error) throw error;
-
-  notify("Draft deleted.");
-  await refresh();
-}
-
-async function toggleCategory(id) {
-  const category = cache.categories.find(c => c.id === id);
-  if (!category) return;
-
-  const { error } = await db.from("categories")
-    .update({ is_active: !category.is_active })
-    .eq("id", id)
-    .eq("workspace_id", WORKSPACE_ID);
-
-  if (error) throw error;
-
-  notify("Category status updated.");
-  await refresh();
-}
-
-/* FORM DISPLAY */
+/* ---------- FORM DISPLAY ---------- */
 
 function showForm(areaId, html) {
   const area = $("#" + areaId);
@@ -988,11 +1014,7 @@ function showForm(areaId, html) {
   area.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-async function showPaymentForm() {
-  showForm("payment-form-area", await paymentForm());
-}
-
-/* EVENT HANDLERS */
+/* ---------- EVENT HANDLERS ---------- */
 
 document.addEventListener("click", async event => {
   try {
@@ -1005,33 +1027,26 @@ document.addEventListener("click", async event => {
       return;
     }
 
-    const goto = event.target.closest("[data-goto]");
-    if (goto) {
-      page = goto.dataset.goto;
-      await render();
-      return;
-    }
-
     const actionButton = event.target.closest("[data-action]");
     if (actionButton) {
       const action = actionButton.dataset.action;
 
-      if (action === "show-contact-form") {
-        showForm("contact-form-area", contactForm());
-      } else if (action === "show-booking-form") {
-        showForm("booking-form-area", bookingForm());
-      } else if (action === "show-tx-form") {
-        showForm("tx-form-area", transactionForm(page === "income" ? "income" : "expense"));
-      } else if (action === "show-payment-form") {
-        await showPaymentForm();
-      }
+      if (action === "show-income-form") showForm("entry-form-area", incomeForm());
+      else if (action === "show-expense-form") showForm("entry-form-area", expenseForm());
+      else if (action === "show-booking-form") showForm("booking-form-area", bookingForm());
+      else if (action === "show-vendor-form") showForm("vendor-form-area", vendorForm());
       return;
     }
 
-    const editContact = event.target.closest("[data-edit-contact]");
-    if (editContact) {
-      const record = cache.contacts.find(c => c.id === editContact.dataset.editContact);
-      if (record) showForm("contact-form-area", contactForm(record));
+    const addPayment = event.target.closest("[data-add-payment]");
+    if (addPayment) {
+      showForm("booking-form-area", incomeForm(addPayment.dataset.addPayment));
+      return;
+    }
+
+    const viewPayments = event.target.closest("[data-view-payments]");
+    if (viewPayments) {
+      showBookingPayments(viewPayments.dataset.viewPayments);
       return;
     }
 
@@ -1042,42 +1057,32 @@ document.addEventListener("click", async event => {
       return;
     }
 
-    const editTransaction = event.target.closest("[data-edit-tx]");
-    if (editTransaction) {
-      const record = cache.transactions.find(t => t.id === editTransaction.dataset.editTx);
-      if (record && record.status === "draft") {
-        showForm("tx-form-area", transactionForm(record.transaction_type, record));
-      }
+    const editContact = event.target.closest("[data-edit-contact]");
+    if (editContact) {
+      const record = cache.contacts.find(c => c.id === editContact.dataset.editContact);
+      if (record) showForm("vendor-form-area", vendorForm(record));
       return;
     }
 
-    const post = event.target.closest("[data-post]");
-    if (post) {
-      await postTransaction(post.dataset.post);
+    const undo = event.target.closest("[data-undo]");
+    if (undo) {
+      await undoEntry(undo.dataset.undo);
       return;
     }
 
-    const reverse = event.target.closest("[data-reverse-tx]");
-    if (reverse) {
-      await reverseTransaction(reverse.dataset.reverseTx);
+    const filter = event.target.closest("[data-vfilter]");
+    if (filter) {
+      vendorFilter = filter.dataset.vfilter;
+      await render();
       return;
     }
 
-    const remove = event.target.closest("[data-delete-tx]");
-    if (remove) {
-      await deleteDraft(remove.dataset.deleteTx);
-      return;
-    }
-
-    const reversePay = event.target.closest("[data-reverse-payment]");
-    if (reversePay) {
-      await reversePayment(reversePay.dataset.reversePayment);
-      return;
-    }
-
-    const toggle = event.target.closest("[data-toggle-category]");
-    if (toggle) {
-      await toggleCategory(toggle.dataset.toggleCategory);
+    const toggleVendor = event.target.closest("[data-toggle-vendor]");
+    if (toggleVendor) {
+      const id = toggleVendor.dataset.toggleVendor;
+      if (openVendors.has(id)) openVendors.delete(id);
+      else openVendors.add(id);
+      await render();
       return;
     }
 
@@ -1098,8 +1103,29 @@ document.addEventListener("click", async event => {
       if (error) throw error;
       return;
     }
+
+    if (event.target.closest("#retry-load")) {
+      await refresh();
+      return;
+    }
   } catch (error) {
     fail(error);
+  }
+});
+
+document.addEventListener("change", event => {
+  const el = event.target;
+  const form = el.form;
+
+  if (!form || form.getAttribute("id") !== "income-form" || el.name !== "booking_id") return;
+
+  form.querySelector(".final-row")?.classList.toggle("hidden", !el.value);
+
+  const booking = cache.bookings.find(b => b.id === el.value);
+  const amountField = form.querySelector('[name="amount"]');
+
+  if (booking && amountField && !amountField.value) {
+    amountField.value = bookingStats(booking).balance || "";
   }
 });
 
@@ -1107,11 +1133,10 @@ document.addEventListener("submit", async event => {
   const form = event.target;
 
   const handlers = {
-    "contact-form": saveContact,
+    "income-form": saveIncome,
+    "expense-form": saveExpense,
     "booking-form": saveBooking,
-    "tx-form": saveTransaction,
-    "payment-form": savePayment,
-    "category-form": saveCategory
+    "vendor-form": saveVendor
   };
 
   const handler = handlers[form.getAttribute("id")];
@@ -1131,7 +1156,7 @@ document.addEventListener("submit", async event => {
   }
 });
 
-/* AUTHENTICATION AND APP STARTUP */
+/* ---------- LOGIN AND STARTUP ---------- */
 
 function showLogin(message = "") {
   $("#login-view").classList.remove("hidden");
@@ -1160,6 +1185,8 @@ async function showWorkspace(currentSession) {
   if ($("#connection-label")) $("#connection-label").textContent = "Connected";
 
   page = "dashboard";
+  vendorFilter = "all";
+  openVendors.clear();
 
   try {
     await refresh();
@@ -1171,16 +1198,6 @@ async function showWorkspace(currentSession) {
       <button class="primary-button" type="button" id="retry-load">Try again</button></section>`;
   }
 }
-
-document.addEventListener("click", async event => {
-  if (!event.target.closest("#retry-load")) return;
-
-  try {
-    await refresh();
-  } catch (error) {
-    fail(error);
-  }
-});
 
 const loginForm = $("#login-form");
 
@@ -1198,13 +1215,8 @@ if (loginForm) {
     loginButton.textContent = "Signing in...";
 
     try {
-      const { data, error } = await db.auth.signInWithPassword({
-        email,
-        password
-      });
-
+      const { data, error } = await db.auth.signInWithPassword({ email, password });
       if (error) throw error;
-
       await showWorkspace(data.session);
     } catch (error) {
       console.error(error);
