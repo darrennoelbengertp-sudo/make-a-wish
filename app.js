@@ -318,8 +318,8 @@ async function dashboardView() {
     </section>
 
     <section class="metric-grid">
-      ${metric("INCOME", money(income), "Posted income")}
-      ${metric("EXPENSES", money(expenses), "Posted expenses")}
+      ${metric("INCOME", money(income), "Total income")}
+      ${metric("EXPENSES", money(expenses), "Total expenses")}
       ${metric("TO COLLECT", money(receivable), "Outstanding receivables")}
       ${metric("TO PAY", money(payable), "Outstanding payables")}
     </section>
@@ -341,7 +341,7 @@ async function dashboardView() {
         <div class="summary-line"><span>Net result</span><strong>${money(income - expenses)}</strong></div>
         <div class="summary-line"><span>Total bookings</span><strong>${cache.bookings.length}</strong></div>
         <div class="summary-line"><span>Active contacts</span><strong>${cache.contacts.filter(c => c.is_active).length}</strong></div>
-        <div class="summary-line"><span>Draft transactions</span><strong>${cache.transactions.filter(t => t.status === "draft").length}</strong></div>
+        <div class="summary-line"><span>Old drafts to clear</span><strong>${cache.transactions.filter(t => t.status === "draft").length}</strong></div>
       </article>
     </section>
 
@@ -357,7 +357,7 @@ async function dashboardView() {
         </tr>`).join(""))}
     </section>
 
-    <footer class="page-footer">Figures are based on posted financial transactions. Payments are tracked separately.</footer>`;
+    <footer class="page-footer">Figures are based on saved transactions. Payments are tracked separately.</footer>`;
 }
 
 function metric(label, value, note) {
@@ -487,7 +487,7 @@ async function transactionView(type) {
       ? "Record income when earned, even if payment is due later."
       : "Record expenses when incurred, even if the vendor is not yet paid.",
     button(isIncome ? "＋ Add income" : "＋ Add expense", "show-tx-form", "primary-button")) +
-    `<div class="module-note">New records are saved as drafts. Posting creates the accounting journal entry. Posted transactions cannot be edited or deleted.</div>
+    `<div class="module-note">Saved records count straight away. To fix a mistake, click Reverse and enter it again.</div>
     <div id="tx-form-area"></div>` +
     table(["Date", "Description / Contact", "Category", "Booking", "Amount", "Status", "Actions"], rows);
 }
@@ -502,8 +502,7 @@ function transactionForm(type, existing = null) {
     ${select("Category", "category_id", categoryOptions(type), t.category_id || "")}
     ${select("Contact", "contact_id", contactOptions(), t.contact_id || "")}
     ${select("Booking", "booking_id", bookingOptions(), t.booking_id || "")}
-    ${input("Amount (₹)", "amount", "number", t.amount || "", true, 'min="0.01" step="0.01"')}
-    ${textarea("Notes", "notes", t.notes || "")}`,
+    ${input("Amount (₹)", "amount", "number", t.amount || "", true, 'min="0.01" step="0.01"')}`,
     "tx-form");
 }
 
@@ -530,7 +529,7 @@ async function paymentsView() {
       </tr>`;
     }).join("");
 
-  return pageHeader("Payments", "Record money received and money paid. Allocate payments to posted transactions.",
+  return pageHeader("Payments", "Record money received and money paid. Allocate payments to saved income or expenses.",
     button("＋ Record payment", "show-payment-form", "primary-button")) +
     `<div class="module-note">Payments affect cash/bank/UPI and receivables/payables. They do not create income or expenses a second time. Refund workflows are not enabled yet.</div>
     <div id="payment-form-area"></div>` +
@@ -551,7 +550,7 @@ async function paymentForm() {
     ${input("Transaction reference", "transaction_reference")}
     ${textarea("Notes", "notes")}
     <div class="full">
-      <label>Allocate to posted transaction (optional)</label>
+      <label>Allocate to an income or expense (optional)</label>
       <select name="allocation_transaction">
         <option value="">Leave unallocated</option>
         ${cache.transactions.filter(t => t.status === "posted").map(t =>
@@ -620,12 +619,12 @@ async function reportsView() {
   const totalE = expenses.reduce((s, t) => s + Number(t.amount), 0);
 
   return pageHeader("Reports", "Basic accrual-based income and expense summary.") +
-    `<div class="module-note">This report groups posted transactions by category. Your current posting functions use General Income and General Expenses in the ledger; categories are reporting labels, not separate general-ledger accounts.</div>
+    `<div class="module-note">This report groups saved transactions by category. Categories are reporting labels, not separate ledger accounts.</div>
     <section class="metric-grid">
-      ${metric("TOTAL INCOME", money(totalI), "Posted income")}
-      ${metric("TOTAL EXPENSES", money(totalE), "Posted expenses")}
+      ${metric("TOTAL INCOME", money(totalI), "Income")}
+      ${metric("TOTAL EXPENSES", money(totalE), "Expenses")}
       ${metric("NET RESULT", money(totalI - totalE), "Income minus expenses")}
-      ${metric("TRANSACTIONS", posted.length, "Posted transactions")}
+      ${metric("TRANSACTIONS", posted.length, "Counted transactions")}
     </section>` +
     table(["Category", "Income", "Expenses", "Net"], rows);
 }
@@ -782,6 +781,7 @@ async function saveTransaction(form) {
   };
 
   if (id) {
+    // Editing an old draft: it stays a draft until you click Post.
     const { error } = await db.from("financial_transactions")
       .update(payload)
       .eq("id", id)
@@ -789,15 +789,40 @@ async function saveTransaction(form) {
       .eq("status", "draft");
 
     if (error) throw error;
-  } else {
-    payload.status = "draft";
-    payload.created_by = session.user.id;
 
-    const { error } = await db.from("financial_transactions").insert(payload);
-    if (error) throw error;
+    notify("Draft updated.");
+    await refresh();
+    return;
   }
 
-  notify(id ? "Draft updated." : "Transaction saved as draft.");
+  // New record: save, then post automatically.
+  payload.status = "draft";
+  payload.created_by = session.user.id;
+
+  const { data: created, error: insertError } = await db
+    .from("financial_transactions")
+    .insert(payload)
+    .select("id")
+    .single();
+
+  if (insertError) throw insertError;
+
+  const { error: postError } = await db.rpc("post_financial_transaction", {
+    p_transaction_id: created.id
+  });
+
+  if (postError) {
+    // Remove the half-saved draft so nothing is left in limbo.
+    await db.from("financial_transactions")
+      .delete()
+      .eq("id", created.id)
+      .eq("workspace_id", WORKSPACE_ID)
+      .eq("status", "draft");
+
+    throw postError;
+  }
+
+  notify("Saved.");
   await refresh();
 }
 
@@ -815,7 +840,7 @@ async function savePayment(form) {
     const transaction = cache.transactions.find(t => t.id === f.allocation_transaction);
 
     if (!transaction || transaction.status !== "posted") {
-      throw new Error("Select a valid posted transaction.");
+      throw new Error("Select a valid transaction.");
     }
 
     const expectedType = f.payment_type === "received" ? "income" : "expense";
@@ -885,7 +910,7 @@ async function saveCategory(form) {
 /* RECORD ACTIONS */
 
 async function postTransaction(id) {
-  if (!confirm("Post this transaction? It will create an accounting journal entry and cannot be edited or deleted afterward.")) return;
+  if (!confirm("Post this old draft? After posting it counts in your totals and can only be reversed, not edited or deleted.")) return;
 
   const { error } = await db.rpc("post_financial_transaction", {
     p_transaction_id: id
@@ -898,7 +923,7 @@ async function postTransaction(id) {
 }
 
 async function reverseTransaction(id) {
-  if (!confirm("Reverse this posted transaction? A reversal journal entry will be created.")) return;
+  if (!confirm("Reverse this transaction? It will stop counting in your totals. This cannot be undone.")) return;
 
   const { error } = await db.rpc("reverse_financial_transaction", {
     p_transaction_id: id
@@ -911,7 +936,7 @@ async function reverseTransaction(id) {
 }
 
 async function reversePayment(id) {
-  if (!confirm("Reverse this payment? A reversal journal entry will be created.")) return;
+  if (!confirm("Reverse this payment? It will stop counting. This cannot be undone.")) return;
 
   const { error } = await db.rpc("reverse_payment", {
     p_payment_id: id
