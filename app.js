@@ -1,4 +1,3 @@
-
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const SUPABASE_URL = "https://rxnbuniindlhsgogpceb.supabase.co";
@@ -1110,8 +1109,8 @@ document.addEventListener("submit", async event => {
 /* AUTHENTICATION AND APP STARTUP */
 
 function showLogin(message = "") {
-  $("#login-view").style.display = "flex";
-  $("#app-view").style.display = "none";
+  $("#login-view").classList.remove("hidden");
+  $("#app-view").classList.add("hidden");
 
   const messageEl = $("#login-message");
   if (messageEl) messageEl.textContent = message;
@@ -1125,8 +1124,8 @@ async function showWorkspace(currentSession) {
     return;
   }
 
-  $("#login-view").style.display = "none";
-  $("#app-view").style.display = "block";
+  $("#login-view").classList.add("hidden");
+  $("#app-view").classList.remove("hidden");
 
   const userName = nameOf(session.user);
 
