@@ -1,0 +1,137 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101b2d">
+  <title>Make a Wish | Business Workspace</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app-shell">
+
+    <!-- LOGIN -->
+    <section id="login-view" class="login-screen">
+      <div class="login-card">
+        <div class="brand-mark">MW</div>
+        <p class="eyebrow">MAKE A WISH</p>
+        <h1>Welcome back</h1>
+        <p class="muted login-intro">
+          Sign in to access your shared business workspace.
+        </p>
+
+        <form id="login-form">
+          <label for="email">Email address</label>
+          <input id="email" name="email" type="email"
+            autocomplete="username" required>
+
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password"
+            autocomplete="current-password" required>
+
+          <button id="login-button" class="primary-button" type="submit">
+            Sign in
+          </button>
+
+          <p id="login-message" class="form-message"
+            role="status" aria-live="polite"></p>
+        </form>
+
+        <p class="login-footnote">
+          Private workspace · Invitation-only access
+        </p>
+      </div>
+    </section>
+
+    <!-- APPLICATION -->
+    <section id="app-view" class="application hidden">
+
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-brand">
+          <div class="brand-mark brand-mark-small">MW</div>
+          <div class="brand-copy">
+            <strong>Make a Wish</strong>
+            <span>Business workspace</span>
+          </div>
+        </div>
+
+        <nav class="main-nav" aria-label="Main navigation">
+          <p class="nav-label">WORKSPACE</p>
+          <button class="nav-item active" type="button"
+            data-page="dashboard">⌂ Dashboard</button>
+
+          <p class="nav-label">TRANSACTIONS</p>
+          <button class="nav-item" type="button"
+            data-page="income">＋ Income</button>
+          <button class="nav-item" type="button"
+            data-page="expenses">－ Expenses</button>
+          <button class="nav-item" type="button"
+            data-page="payments">↔ Payments</button>
+
+          <p class="nav-label">OPERATIONS</p>
+          <button class="nav-item" type="button"
+            data-page="bookings">▦ Bookings</button>
+          <button class="nav-item" type="button"
+            data-page="contacts">♙ Contacts</button>
+
+          <p class="nav-label">FINANCE</p>
+          <button class="nav-item" type="button"
+            data-page="accounts">▤ Accounts</button>
+          <button class="nav-item" type="button"
+            data-page="reports">▥ Reports</button>
+          <button class="nav-item" type="button"
+            data-page="audit">◷ Audit log</button>
+
+          <p class="nav-label">PREFERENCES</p>
+          <button class="nav-item" type="button"
+            data-page="settings">⚙ Settings</button>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="connection-indicator">
+            <span class="status-dot"></span>
+            <span id="connection-label">Connecting…</span>
+          </div>
+          <span class="version-label">Version 1</span>
+        </div>
+      </aside>
+
+      <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+      <section class="main-area">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="menu-button" class="menu-button"
+              type="button" aria-label="Open navigation">☰</button>
+
+            <div>
+              <p class="topbar-kicker">MAKE A WISH</p>
+              <h1 id="page-title">Dashboard</h1>
+            </div>
+          </div>
+
+          <div class="account-menu">
+            <div class="user-avatar" id="user-avatar">MW</div>
+            <div class="user-copy">
+              <strong id="signed-in-name">Team member</strong>
+              <span id="signed-in-email"></span>
+            </div>
+            <button id="logout-button" class="text-button"
+              type="button">Sign out</button>
+          </div>
+        </header>
+
+        <main id="page-content" class="page-content" tabindex="-1">
+        </main>
+
+        <div id="toast" class="toast"
+          role="status" aria-live="polite"></div>
+      </section>
+    </section>
+
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
