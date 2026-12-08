@@ -42,7 +42,8 @@ let finTo = "";
 const openVendors = new Set();
 let cache = {
   contacts: [], bookings: [], accounts: [], transactions: [],
-  payments: [], allocations: [], received: new Map(), accountOf: new Map()
+  payments: [], allocations: [], received: new Map(), accountOf: new Map(),
+  malls: [], contracts: [], zones: []
 };
 let toastTimer = null;
 let rendering = false;
@@ -206,14 +207,17 @@ async function query(tableName, columns = "*") {
 }
 
 async function loadBase() {
-  const [contacts, bookings, accounts, transactions, payments, allocations] =
-    await Promise.all([
+  const [contacts, bookings, accounts, transactions, payments, allocations,
+    malls, contracts, zones] = await Promise.all([
       query("contacts"),
       query("bookings"),
       query("accounts"),
       query("financial_transactions"),
       query("payments"),
-      query("payment_allocations", "payment_id,financial_transaction_id,allocated_amount")
+      query("payment_allocations", "payment_id,financial_transaction_id,allocated_amount"),
+      query("malls"),
+      query("mall_contracts"),
+      query("contract_zones")
     ]);
 
   const paymentById = new Map(payments.map(p => [p.id, p]));
@@ -230,7 +234,8 @@ async function loadBase() {
     accountOf.set(a.financial_transaction_id, p.account_id);
   }
 
-  cache = { contacts, bookings, accounts, transactions, payments, allocations, received, accountOf };
+  cache = { contacts, bookings, accounts, transactions, payments, allocations,
+    received, accountOf, malls, contracts, zones };
 }
 
 function contactName(id) {
@@ -525,7 +530,7 @@ async function render() {
     do {
       renderAgain = false;
 
-      const navPage = { booking: "bookings", vendor: "vendors", period: "financials" }[page] || page;
+      const navPage = { booking: "bookings", vendor: "vendors", period: "financials", mall: "malls" }[page] || page;
 
       document.querySelectorAll(".nav-item").forEach(b => {
         b.classList.toggle("active", b.dataset.page === navPage);
@@ -540,7 +545,9 @@ async function render() {
         bookings: "Bookings",
         booking: "Booking",
         vendors: "Vendors",
-        vendor: "Vendor"
+        vendor: "Vendor",
+        malls: "Malls",
+        mall: "Mall"
       };
 
       $("#page-title").textContent = titles[page] || "Dashboard";
@@ -554,7 +561,9 @@ async function render() {
         bookings: bookingsView,
         booking: bookingView,
         vendors: vendorsView,
-        vendor: vendorView
+        vendor: vendorView,
+        malls: mallsView,
+        mall: mallView
       };
 
       const back = page === "dashboard"
@@ -1149,6 +1158,155 @@ async function vendorView() {
     table(["Booking", "Booking date", "Agreed", "Received", "Balance", "Status", ""], bookingRows, "No bookings yet.");
 }
 
+/* ---------- MALLS ---------- */
+
+function currentContract(mallId) {
+  const t = today();
+  return cache.contracts.find(c => c.mall_id === mallId && c.start_date <= t && c.end_date >= t);
+}
+
+function zonesOf(contractId) {
+  return cache.zones.filter(z => z.contract_id === contractId)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function rentText(c) {
+  return `${money(c.rent_amount)} ${c.rent_frequency === "weekly" ? "per week" : "per month"}`;
+}
+
+function mallsView() {
+  const rows = [...cache.malls]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(m => {
+      const c = currentContract(m.id);
+      return `<tr>
+        <td><strong>${esc(m.name)}</strong><small>${esc(m.address || "")}</small></td>
+        <td>${c ? `${date(c.start_date)} – ${date(c.end_date)}` : "No active contract"}</td>
+        <td>${c ? rentText(c) : "—"}</td>
+        <td>${c ? zonesOf(c.id).reduce((s, z) => s + z.stall_count, 0) : "—"}</td>
+        <td><div class="table-actions">
+          <button class="small-button" data-open-mall="${m.id}">Open</button>
+        </div></td>
+      </tr>`;
+    }).join("");
+
+  return pageHeader("Malls", "Contracts, zones and stalls for each mall.",
+    `<button class="primary-button" type="button" data-mall-form="">＋ Add mall</button>`) +
+    `<div id="mall-form-area"></div>` +
+    table(["Mall", "Current contract", "Rent", "Stalls", ""], rows, "No malls yet.");
+}
+
+function mallView() {
+  const m = cache.malls.find(x => x.id === param);
+  if (!m) return notFound("Mall");
+
+  const contracts = cache.contracts.filter(c => c.mall_id === m.id)
+    .sort((a, b) => b.start_date.localeCompare(a.start_date));
+
+  const contractBlocks = contracts.map(c => {
+    const rows = zonesOf(c.id).map(z => `<tr>
+      <td><strong>${esc(z.name)}</strong></td>
+      <td>${esc((z.stall_numbers || []).join(", ") || "Not numbered yet")}</td>
+      <td>${z.stall_count}</td>
+      <td>${money(z.price_per_day)}</td>
+      <td><button class="small-button" data-zone-form="${c.id}|${z.id}">Edit</button></td>
+    </tr>`).join("");
+
+    return `<section class="content-card">
+      <h3 class="card-title">${date(c.start_date)} – ${date(c.end_date)} · ${rentText(c)}</h3>
+      <div class="module-actions">
+        <button class="small-button" data-contract-form="${c.id}">Edit contract</button>
+        <button class="small-button" data-zone-form="${c.id}|">＋ Add zone</button>
+      </div>
+    </section>` +
+      table(["Zone", "Stall numbers", "Stalls", "Price per day", ""], rows, "No zones yet.");
+  }).join("");
+
+  const name = m.name.trim().toLowerCase();
+
+  const bookingRows = cache.bookings
+    .filter(b => b.mall_id === m.id ||
+      (!b.mall_id && (b.mall_name || "").trim().toLowerCase() === name))
+    .map(b => {
+      const s = bookingStats(b);
+      return `<tr>
+        <td><strong>${esc(b.booking_name)}</strong></td>
+        <td>${esc(contactName(b.contact_id))}</td>
+        <td>${money(s.agreed)}</td>
+        <td>${money(s.received)}</td>
+        <td>${bookingPill(b, s)}</td>
+        <td><button class="small-button" data-open-booking="${b.id}">Open</button></td>
+      </tr>`;
+    }).join("");
+
+  return pageHeader(esc(m.name), esc(m.address || ""),
+    `<button class="primary-button" type="button" data-contract-form="">＋ Add contract</button>
+     <button class="secondary-button" type="button" data-mall-form="${m.id}">Edit mall</button>`) +
+    `<div id="mall-form-area"></div>` +
+    (contractBlocks || `<div class="module-note">No contracts yet.</div>`) +
+    `<h3 class="card-title">Bookings and enquiries</h3>` +
+    table(["Booking", "Vendor", "Agreed", "Received", "Status", ""], bookingRows, "No bookings yet.");
+}
+
+function mallForm(m = {}) {
+  return formCard(m.id ? "Edit mall" : "New mall",
+    `<input type="hidden" name="id" value="${esc(m.id || "")}">
+    ${input("Mall name", "name", "text", m.name || "", true)}
+    ${input("Address", "address", "text", m.address || "")}`,
+    "mall-form");
+}
+
+function contractForm(c = {}) {
+  return formCard(c.id ? "Edit contract" : "New contract",
+    `<input type="hidden" name="id" value="${esc(c.id || "")}">
+    ${input("Start date", "start_date", "date", c.start_date || today(), true)}
+    ${input("End date", "end_date", "date", c.end_date || "", true)}
+    ${input("Rent (₹)", "rent_amount", "number", c.rent_amount ?? "", true, 'min="0" step="0.01"')}
+    ${select("Rent due", "rent_frequency", [
+      { value: "monthly", label: "Monthly" },
+      { value: "weekly", label: "Weekly" }
+    ], c.rent_frequency || "monthly", true)}`,
+    "contract-form");
+}
+
+function zoneForm(contractId, z = {}) {
+  return formCard(z.id ? "Edit zone" : "New zone",
+    `<input type="hidden" name="id" value="${esc(z.id || "")}">
+    <input type="hidden" name="contract_id" value="${esc(contractId)}">
+    ${input("Zone name", "name", "text", z.name || "", true)}
+    ${input("Price per stall per day (₹)", "price_per_day", "number", z.price_per_day ?? "", true, 'min="0" step="0.01"')}
+    ${input("Stall numbers (e.g. A1-A10, A15)", "stall_numbers", "text", (z.stall_numbers || []).join(", "), true)}`,
+    "zone-form");
+}
+
+/* "A1-A5, B2" becomes A1, A2, A3, A4, A5, B2 */
+function parseStalls(text) {
+  const out = [];
+
+  for (const part of text.split(",").map(s => s.trim().toUpperCase()).filter(Boolean)) {
+    const r = part.match(/^([A-Z]*)(\d+)\s*-\s*([A-Z]*)(\d+)$/);
+
+    if (!r) {
+      out.push(part);
+      continue;
+    }
+
+    const from = Number(r[2]);
+    const to = Number(r[4]);
+
+    if ((r[3] && r[3] !== r[1]) || to < from || to - from > 500) {
+      throw new Error("Check this stall range: " + part);
+    }
+
+    for (let n = from; n <= to; n++) out.push(r[1] + n);
+  }
+
+  if (!out.length) throw new Error("Enter at least one stall number.");
+  if (new Set(out).size !== out.length) throw new Error("A stall number is repeated.");
+
+  return out;
+}
+
 /* ---------- SAVING ---------- */
 
 function formData(form) {
@@ -1157,6 +1315,87 @@ function formData(form) {
 
 function nullable(value) {
   return value === "" || value === undefined ? null : value;
+}
+
+async function saveRow(tableName, id, values) {
+  const request = id
+    ? db.from(tableName).update(values).eq("id", id).eq("workspace_id", WORKSPACE_ID)
+    : db.from(tableName).insert({ ...values, workspace_id: WORKSPACE_ID });
+
+  const { error } = await request;
+  if (error) throw error;
+}
+
+async function saveMall(form) {
+  const f = formData(form);
+  const name = f.name.trim();
+
+  if (!name) throw new Error("Enter the mall's name.");
+
+  if (cache.malls.some(m => m.id !== f.id && m.name.trim().toLowerCase() === name.toLowerCase())) {
+    throw new Error("This mall already exists.");
+  }
+
+  const values = { name, address: nullable(f.address) };
+  if (!f.id) values.is_active = true;
+
+  await saveRow("malls", f.id, values);
+  notify("Mall saved.");
+  await refresh();
+}
+
+async function saveContract(form) {
+  const f = formData(form);
+
+  if (f.end_date < f.start_date) {
+    throw new Error("The end date cannot be before the start date.");
+  }
+
+  const overlap = cache.contracts.some(c => c.mall_id === param && c.id !== f.id &&
+    f.start_date <= c.end_date && f.end_date >= c.start_date);
+
+  if (overlap) throw new Error("These dates overlap another contract for this mall.");
+
+  const values = {
+    mall_id: param,
+    start_date: f.start_date,
+    end_date: f.end_date,
+    rent_amount: round2(f.rent_amount),
+    rent_frequency: f.rent_frequency
+  };
+
+  if (!f.id) {
+    values.total_stalls = 0;
+    values.created_by = session.user.id;
+  }
+
+  await saveRow("mall_contracts", f.id, values);
+  notify("Contract saved.");
+  await refresh();
+}
+
+async function saveZone(form) {
+  const f = formData(form);
+  const stalls = parseStalls(f.stall_numbers);
+  const others = zonesOf(f.contract_id).filter(z => z.id !== f.id);
+  const used = new Set(others.flatMap(z => z.stall_numbers || []));
+  const clash = stalls.find(s => used.has(s));
+
+  if (clash) throw new Error(`Stall ${clash} is already in another zone.`);
+
+  await saveRow("contract_zones", f.id, {
+    contract_id: f.contract_id,
+    name: f.name.trim(),
+    price_per_day: round2(f.price_per_day),
+    stall_numbers: stalls,
+    stall_count: stalls.length
+  });
+
+  const total = others.reduce((s, z) => s + z.stall_count, 0) + stalls.length;
+  await saveRow("mall_contracts", f.contract_id, { total_stalls: total });
+
+  notify("Zone saved.");
+  await refresh();
 }
 
 async function createEntry({ type, entryDate, amount, description, accountId, contactId, bookingId }) {
@@ -1495,6 +1734,34 @@ document.addEventListener("click", async event => {
       return;
     }
 
+    const openMall = event.target.closest("[data-open-mall]");
+    if (openMall) {
+      await go("mall", openMall.dataset.openMall);
+      return;
+    }
+
+    const mallButton = event.target.closest("[data-mall-form]");
+    if (mallButton) {
+      const record = cache.malls.find(m => m.id === mallButton.dataset.mallForm);
+      showForm("mall-form-area", mallForm(record));
+      return;
+    }
+
+    const contractButton = event.target.closest("[data-contract-form]");
+    if (contractButton) {
+      const record = cache.contracts.find(c => c.id === contractButton.dataset.contractForm);
+      showForm("mall-form-area", contractForm(record));
+      return;
+    }
+
+    const zoneButton = event.target.closest("[data-zone-form]");
+    if (zoneButton) {
+      const [contractId, zoneId] = zoneButton.dataset.zoneForm.split("|");
+      const record = cache.zones.find(z => z.id === zoneId);
+      showForm("mall-form-area", zoneForm(contractId, record));
+      return;
+    }
+
     const openBooking = event.target.closest("[data-open-booking]");
     if (openBooking) {
       await go("booking", openBooking.dataset.openBooking);
@@ -1613,7 +1880,10 @@ document.addEventListener("submit", async event => {
     "expense-form": saveExpense,
     "booking-form": saveBooking,
     "vendor-form": saveVendor,
-    "range-form": saveRange
+    "range-form": saveRange,
+    "mall-form": saveMall,
+    "contract-form": saveContract,
+    "zone-form": saveZone
   };
 
   const handler = handlers[form.getAttribute("id")];
