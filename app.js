@@ -1089,7 +1089,7 @@ document.addEventListener("submit", async event => {
     "category-form": saveCategory
   };
 
-  const handler = handlers[form.id];
+  const handler = handlers[form.getAttribute("id")];
   if (!handler) return;
 
   event.preventDefault();
