@@ -34,7 +34,11 @@ const round2 = n => Math.round(Number(n) * 100) / 100;
 
 let session = null;
 let page = "dashboard";
+let param = "";
 let vendorFilter = "all";
+let finMode = "daily";
+let finFrom = "";
+let finTo = "";
 const openVendors = new Set();
 let cache = {
   contacts: [], bookings: [], accounts: [], transactions: [],
@@ -42,6 +46,7 @@ let cache = {
 };
 let toastTimer = null;
 let rendering = false;
+let renderAgain = false;
 
 /* ---------- BASIC HELPERS ---------- */
 
@@ -156,6 +161,28 @@ function metric(label, value, note) {
   </article>`;
 }
 
+function notFound(what) {
+  return `<section class="content-card"><h3 class="card-title">${what} not found</h3>
+    <p class="muted">It may have been removed. Use the Back button.</p></section>`;
+}
+
+function profitText(n) {
+  return `<span style="color:${n < 0 ? "#a43d3d" : "#24734e"}">${money(n)}</span>`;
+}
+
+/* Puts a label on every table cell so tables turn into cards on phones */
+function labelTables(root = document) {
+  root.querySelectorAll("table").forEach(t => {
+    const heads = [...t.querySelectorAll("thead th")].map(th => th.textContent.trim());
+    t.querySelectorAll("tbody tr").forEach(tr => {
+      [...tr.children].forEach((td, i) => {
+        if (td.hasAttribute("colspan")) return;
+        if (heads[i]) td.setAttribute("data-label", heads[i]);
+      });
+    });
+  });
+}
+
 /* ---------- DATA ---------- */
 
 async function query(tableName, columns = "*") {
@@ -223,7 +250,36 @@ async function refresh() {
   await render();
 }
 
-/* ---------- BOOKING MATHS ---------- */
+/* ---------- NAVIGATION ---------- */
+
+async function go(next, nextParam = "") {
+  if (next === page && nextParam === param) {
+    await render();
+    return;
+  }
+  page = next;
+  param = nextParam;
+  history.pushState({ page, param }, "");
+  await render();
+  window.scrollTo(0, 0);
+}
+
+window.addEventListener("popstate", async event => {
+  if (!session) return;
+  const s = event.state || { page: "dashboard", param: "" };
+  page = s.page || "dashboard";
+  param = s.param || "";
+  try {
+    await render();
+    window.scrollTo(0, 0);
+  } catch (error) {
+    fail(error);
+  }
+});
+
+/* ---------- DATES ---------- */
+
+const IST = "Asia/Kolkata";
 
 const dayNum = s => {
   const [y, m, d] = String(s).slice(0, 10).split("-").map(Number);
@@ -231,6 +287,14 @@ const dayNum = s => {
 };
 
 const dayToIso = n => new Date(n * 86400000).toISOString().slice(0, 10);
+
+const fmtDay = (n, withYear = false) => new Date(n * 86400000).toLocaleDateString("en-IN", {
+  day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}), timeZone: "UTC"
+});
+
+const payDay = p => new Date(p.payment_date).toLocaleDateString("en-CA", { timeZone: IST });
+
+/* ---------- BOOKING MATHS ---------- */
 
 const STAGE = ["On time", "Delay 1", "Delay 2", "Delay 3", "Delay 3+"];
 const STAGE_POINTS = [30, 24, 16, 8, 0];
@@ -282,6 +346,15 @@ function timingNote(b, s) {
   if (s.stage === 0) return `<small>Pay by ${date(s.deadline)}</small>`;
 
   return `<small style="color:#a43d3d">Pending · ${STAGE[s.stage]} so far (${s.lateDays} days late)</small>`;
+}
+
+function bookingPill(b, s) {
+  if (b.status === "completed") return statusPill("completed", "Complete");
+  if (b.status === "cancelled") return statusPill("cancelled", "Cancelled");
+  if (b.status === "enquiry") return statusPill("enquiry", "Enquiry");
+  if (s.cleared) return statusPill("completed", "Complete");
+  if (s.received > 0) return statusPill("draft", "Part-paid");
+  return statusPill("confirmed", "Confirmed");
 }
 
 /* ---------- VENDOR HEALTH ---------- */
@@ -366,36 +439,120 @@ function healthPanel(h, filter) {
   return `<div style="padding:4px 6px 8px">${parts.join("")}</div>`;
 }
 
+/* ---------- PHONE / WHATSAPP ---------- */
+
+function phoneDigits(phone) {
+  let d = String(phone || "").replace(/\D/g, "").replace(/^0+/, "");
+  if (d.length === 10) d = "91" + d;
+  return d;
+}
+
+function chaseButtons(contact, text = "") {
+  const d = phoneDigits(contact.phone);
+
+  if (!d) {
+    return `<button class="small-button" data-edit-contact="${contact.id}">Add phone</button>`;
+  }
+
+  const wa = `https://wa.me/${d}` + (text ? `?text=${encodeURIComponent(text)}` : "");
+
+  return `<a class="small-button" href="${wa}" target="_blank" rel="noopener">WhatsApp</a>
+    <a class="small-button" href="tel:+${d}">Call</a>`;
+}
+
+function overdueList() {
+  const map = new Map();
+
+  for (const b of cache.bookings) {
+    if (b.status !== "confirmed") continue;
+
+    const c = cache.contacts.find(x => x.id === b.contact_id);
+    if (!c) continue;
+
+    const s = bookingStats(b);
+    if (s.cleared || s.stage === 0 || s.balance <= 0.005) continue;
+
+    if (!map.has(c.id)) map.set(c.id, { c, items: [], owed: 0, maxDays: 0, worst: 0 });
+
+    const e = map.get(c.id);
+    e.items.push({ b, s });
+    e.owed = round2(e.owed + s.balance);
+    e.maxDays = Math.max(e.maxDays, s.lateDays);
+    e.worst = Math.max(e.worst, s.stage);
+  }
+
+  return [...map.values()].sort((a, b) => b.maxDays - a.maxDays);
+}
+
+function reminderText(e) {
+  const name = e.c.name;
+
+  if (e.items.length === 1) {
+    const { b, s } = e.items[0];
+    return `Hi ${name}, a reminder that ${money(s.balance)} for ${b.booking_name} was due on ${fmtDay(dayNum(s.deadline), true)}. Please pay at your earliest.`;
+  }
+
+  const lines = e.items.map(({ b, s }) =>
+    `${money(s.balance)} for ${b.booking_name} (due ${fmtDay(dayNum(s.deadline), true)})`).join("; ");
+
+  return `Hi ${name}, a reminder about pending payments: ${lines}. Please pay at your earliest.`;
+}
+
 /* ---------- RENDER ---------- */
 
 async function render() {
-  if (!session || rendering) return;
+  if (!session) return;
+
+  if (rendering) {
+    renderAgain = true;
+    return;
+  }
+
   rendering = true;
 
   try {
-    document.querySelectorAll(".nav-item").forEach(b => {
-      b.classList.toggle("active", b.dataset.page === page);
-    });
+    do {
+      renderAgain = false;
 
-    const titles = {
-      dashboard: "Dashboard",
-      income: "Income",
-      expense: "Expense",
-      bookings: "Bookings",
-      vendors: "Vendors"
-    };
+      const navPage = { booking: "bookings", vendor: "vendors", period: "financials" }[page] || page;
 
-    $("#page-title").textContent = titles[page] || "Dashboard";
+      document.querySelectorAll(".nav-item").forEach(b => {
+        b.classList.toggle("active", b.dataset.page === navPage);
+      });
 
-    const views = {
-      dashboard: dashboardView,
-      income: () => entriesView("income"),
-      expense: () => entriesView("expense"),
-      bookings: bookingsView,
-      vendors: vendorsView
-    };
+      const titles = {
+        dashboard: "Dashboard",
+        income: "Income",
+        expense: "Expense",
+        financials: "Financials",
+        period: "Entries",
+        bookings: "Bookings",
+        booking: "Booking",
+        vendors: "Vendors",
+        vendor: "Vendor"
+      };
 
-    $("#page-content").innerHTML = await (views[page] || dashboardView)();
+      $("#page-title").textContent = titles[page] || "Dashboard";
+
+      const views = {
+        dashboard: dashboardView,
+        income: () => entriesView("income"),
+        expense: () => entriesView("expense"),
+        financials: financialsView,
+        period: periodView,
+        bookings: bookingsView,
+        booking: bookingView,
+        vendors: vendorsView,
+        vendor: vendorView
+      };
+
+      const back = page === "dashboard"
+        ? ""
+        : `<button class="back-button" type="button" data-back>← Back</button>`;
+
+      $("#page-content").innerHTML = back + await (views[page] || dashboardView)();
+      labelTables($("#page-content"));
+    } while (renderAgain);
   } finally {
     rendering = false;
   }
@@ -443,6 +600,7 @@ async function dashboardView() {
     <td>${esc(contactName(b.contact_id))}</td>
     <td>${money(s.balance)}</td>
     <td>${timingNote(b, s)}</td>
+    <td><button class="small-button" data-open-booking="${b.id}">Open</button></td>
   </tr>`).join("");
 
   return `
@@ -452,7 +610,10 @@ async function dashboardView() {
         <h2>Welcome back, ${esc(nameOf(session.user).split(" ")[0])}</h2>
         <p>Your shared Make a Wish business workspace.</p>
       </div>
-      <div class="date-chip">${date(today())}</div>
+      <div class="module-actions">
+        <div class="date-chip">${date(today())}</div>
+        ${button("＋ New booking", "quick-booking", "primary-button")}
+      </div>
     </section>
 
     <section class="metric-grid">
@@ -471,7 +632,7 @@ async function dashboardView() {
 
     <section class="content-card">
       <h3 class="card-title">Bookings with a balance pending</h3>
-      ${table(["Booking", "Vendor", "Balance", "Payment timing"], rows, "No pending balances.")}
+      ${table(["Booking", "Vendor", "Balance", "Payment timing", ""], rows, "No pending balances.")}
     </section>`;
 }
 
@@ -557,6 +718,166 @@ function expenseForm() {
     "expense-form");
 }
 
+/* ---------- FINANCIALS ---------- */
+
+function periodOf(iso, mode) {
+  const n = dayNum(iso);
+
+  if (mode === "weekly") {
+    const dow = (n + 4) % 7;
+    const mon = n - ((dow + 6) % 7);
+    return {
+      key: dayToIso(mon), from: dayToIso(mon), to: dayToIso(mon + 6),
+      label: `${fmtDay(mon)} – ${fmtDay(mon + 6, true)}`
+    };
+  }
+
+  if (mode === "monthly") {
+    const [y, m] = iso.split("-").map(Number);
+    const first = Date.UTC(y, m - 1, 1) / 86400000;
+    const last = Date.UTC(y, m, 0) / 86400000;
+    return {
+      key: iso.slice(0, 7), from: dayToIso(first), to: dayToIso(last),
+      label: new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-IN", {
+        month: "long", year: "numeric", timeZone: "UTC"
+      })
+    };
+  }
+
+  return {
+    key: iso, from: iso, to: iso,
+    label: new Date(n * 86400000).toLocaleDateString("en-IN", {
+      weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC"
+    })
+  };
+}
+
+function recordedPayments() {
+  return cache.payments.filter(p => p.status === "recorded")
+    .map(p => ({ p, day: payDay(p) }));
+}
+
+function sumList(list) {
+  let inn = 0, out = 0;
+  for (const x of list) {
+    if (x.p.payment_type === "received") inn += Number(x.p.amount);
+    else out += Number(x.p.amount);
+  }
+  return { inn: round2(inn), out: round2(out), n: list.length };
+}
+
+function groupBy(list, mode) {
+  const map = new Map();
+
+  for (const x of list) {
+    const per = periodOf(x.day, mode);
+    if (!map.has(per.key)) map.set(per.key, { ...per, items: [] });
+    map.get(per.key).items.push(x);
+  }
+
+  return [...map.values()]
+    .map(g => ({ ...g, ...sumList(g.items) }))
+    .sort((a, b) => b.key.localeCompare(a.key));
+}
+
+function paymentNote(p) {
+  const a = cache.allocations.find(x => x.payment_id === p.id);
+  const t = a ? cache.transactions.find(x => x.id === a.financial_transaction_id) : null;
+  return t ? t.description : (p.notes || "Payment");
+}
+
+async function financialsView() {
+  const t = today();
+
+  if (!finFrom || !finTo) {
+    finFrom = t.slice(0, 8) + "01";
+    finTo = t;
+  }
+
+  const rec = recordedPayments();
+  let current, noteLabel, groups;
+
+  if (finMode === "custom") {
+    const list = rec.filter(x => x.day >= finFrom && x.day <= finTo);
+    current = sumList(list);
+    noteLabel = `${fmtDay(dayNum(finFrom), true)} – ${fmtDay(dayNum(finTo), true)}`;
+    groups = groupBy(list, "daily");
+  } else {
+    const per = periodOf(t, finMode);
+    current = sumList(rec.filter(x => x.day >= per.from && x.day <= per.to));
+    noteLabel = finMode === "daily" ? "Today" : finMode === "weekly" ? "This week" : "This month";
+    groups = groupBy(rec, finMode);
+  }
+
+  const modes = [["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"], ["custom", "Custom range"]];
+
+  const buttons = modes.map(([key, label]) =>
+    `<button type="button" class="${finMode === key ? "primary-button" : "secondary-button"}"
+      data-fmode="${key}">${label}</button>`).join("");
+
+  const rangeForm = finMode === "custom" ? `
+    <section class="content-card">
+      <form id="range-form">
+        <div class="form-grid">
+          ${input("From", "from", "date", finFrom, true)}
+          ${input("To", "to", "date", finTo, true)}
+        </div>
+        <div class="form-actions"><button type="submit" class="primary-button">Show</button></div>
+      </form>
+    </section>` : "";
+
+  const rows = groups.map(g => `<tr>
+    <td><strong>${esc(g.label)}</strong></td>
+    <td>${money(g.inn)}</td>
+    <td>${money(g.out)}</td>
+    <td>${profitText(g.inn - g.out)}</td>
+    <td><button class="small-button" data-open-period="${g.from}|${g.to}">Open</button></td>
+  </tr>`).join("");
+
+  return pageHeader("Financials", "Money actually received and paid, by period. Weeks run Monday to Sunday.") +
+    `<div class="module-actions" style="margin-bottom:16px">${buttons}</div>
+    ${rangeForm}
+    <section class="metric-grid">
+      ${metric("MONEY IN", money(current.inn), noteLabel)}
+      ${metric("MONEY OUT", money(current.out), noteLabel)}
+      ${metric("PROFIT", profitText(current.inn - current.out), noteLabel)}
+      ${metric("ENTRIES", current.n, noteLabel)}
+    </section>` +
+    table(["Period", "Money in", "Money out", "Profit", ""], rows, "No money moved in this period.");
+}
+
+async function periodView() {
+  const [from, to] = param.split("|");
+  if (!from || !to) return notFound("Period");
+
+  const list = recordedPayments()
+    .filter(x => x.day >= from && x.day <= to)
+    .sort((a, b) => b.day.localeCompare(a.day) || String(b.p.payment_date).localeCompare(String(a.p.payment_date)));
+
+  const totals = sumList(list);
+
+  const label = from === to
+    ? fmtDay(dayNum(from), true)
+    : `${fmtDay(dayNum(from), true)} – ${fmtDay(dayNum(to), true)}`;
+
+  const rows = list.map(({ p, day }) => `<tr>
+    <td>${date(day)}</td>
+    <td>${p.payment_type === "received" ? "Money in" : "Money out"}</td>
+    <td>${esc(paymentNote(p))}<small>${esc(p.contact_id ? contactName(p.contact_id) : "")}</small></td>
+    <td>${esc(accountName(p.account_id))}</td>
+    <td>${money(p.amount)}</td>
+  </tr>`).join("");
+
+  return pageHeader("Entries", esc(label)) +
+    `<section class="metric-grid">
+      ${metric("MONEY IN", money(totals.inn), label)}
+      ${metric("MONEY OUT", money(totals.out), label)}
+      ${metric("PROFIT", profitText(totals.inn - totals.out), label)}
+      ${metric("ENTRIES", totals.n, label)}
+    </section>` +
+    table(["Date", "Type", "Note", "Account", "Amount"], rows, "No entries in this period.");
+}
+
 /* ---------- BOOKINGS ---------- */
 
 async function bookingsView() {
@@ -564,15 +885,6 @@ async function bookingsView() {
     .sort((a, b) => String(b.booking_date).localeCompare(String(a.booking_date)))
     .map(b => {
       const s = bookingStats(b);
-
-      let pill;
-      if (b.status === "completed") pill = statusPill("completed", "Complete");
-      else if (b.status === "cancelled") pill = statusPill("cancelled", "Cancelled");
-      else if (b.status === "enquiry") pill = statusPill("enquiry", "Enquiry");
-      else if (s.cleared) pill = statusPill("completed", "Complete");
-      else if (s.received > 0) pill = statusPill("draft", "Part-paid");
-      else pill = statusPill("confirmed", "Confirmed");
-
       const quotedNote = s.quoted !== s.agreed ? `<small>Quoted ${money(s.quoted)}</small>` : "";
       const canPay = b.status === "confirmed" && !s.cleared;
 
@@ -583,10 +895,10 @@ async function bookingsView() {
         <td>${money(s.agreed)}${quotedNote}</td>
         <td>${money(s.received)}</td>
         <td>${money(s.balance)}</td>
-        <td>${pill}${timingNote(b, s)}</td>
+        <td>${bookingPill(b, s)}${timingNote(b, s)}</td>
         <td><div class="table-actions">
           ${canPay ? `<button class="small-button" data-add-payment="${b.id}">Add payment</button>` : ""}
-          <button class="small-button" data-view-payments="${b.id}">Payments</button>
+          <button class="small-button" data-open-booking="${b.id}">Open</button>
           <button class="small-button" data-edit-booking="${b.id}">Edit</button>
         </div></td>
       </tr>`;
@@ -604,7 +916,8 @@ function bookingForm(existing = null) {
   return formCard(existing ? "Edit booking" : "New booking",
     `<input type="hidden" name="id" value="${esc(b.id || "")}">
     ${select("Vendor", "contact_id", contactOptions(), b.contact_id || "", false, "Choose a vendor")}
-    ${input("Or add a new vendor", "new_vendor", "text", "")}
+    ${input("Or add a new vendor (full name)", "new_vendor", "text", "")}
+    ${input("New vendor's phone (for WhatsApp / call)", "new_vendor_phone", "tel", "")}
     ${input("Booking name (e.g. Winter Mall Stall 4)", "booking_name", "text", b.booking_name || "", true)}
     ${input("Mall / venue", "mall_name", "text", b.mall_name || "")}
     ${input("Booking date", "booking_date", "date", b.booking_date || today(), true)}
@@ -621,12 +934,15 @@ function bookingForm(existing = null) {
     "booking-form");
 }
 
-function showBookingPayments(id) {
-  const b = cache.bookings.find(x => x.id === id);
-  if (!b) return;
+async function bookingView() {
+  const b = cache.bookings.find(x => x.id === param);
+  if (!b) return notFound("Booking");
+
+  const s = bookingStats(b);
+  const canPay = b.status === "confirmed" && !s.cleared;
 
   const rows = cache.transactions
-    .filter(t => t.booking_id === id && t.transaction_type === "income" && t.status === "posted")
+    .filter(t => t.booking_id === b.id && t.transaction_type === "income" && t.status === "posted")
     .sort((a, c) => String(a.transaction_date).localeCompare(String(c.transaction_date)))
     .map(t => {
       const accountId = cache.accountOf.get(t.id);
@@ -639,14 +955,55 @@ function showBookingPayments(id) {
       </tr>`;
     }).join("");
 
-  showForm("booking-form-area",
-    `<h3 class="card-title" style="margin:6px 2px 10px">Payments for "${esc(b.booking_name)}"</h3>` +
-    table(["Date", "Note", "Received into", "Amount", ""], rows, "No payments yet."));
+  const actions =
+    (canPay ? `<button class="primary-button" type="button" data-add-payment="${b.id}">＋ Add payment</button>` : "") +
+    `<button class="secondary-button" type="button" data-edit-booking="${b.id}">Edit</button>`;
+
+  return pageHeader(esc(b.booking_name),
+    `${esc(contactName(b.contact_id))} · Booked ${date(b.booking_date)} · ${bookingPill(b, s)}`, actions) +
+    `<section class="metric-grid">
+      ${metric("QUOTED", money(s.quoted), "First price")}
+      ${metric("AGREED", money(s.agreed), "Closed at")}
+      ${metric("RECEIVED", money(s.received), "Paid so far")}
+      ${metric("BALANCE", money(s.balance), s.cleared ? "Cleared" : "Still to come")}
+    </section>
+    <div class="module-note" style="background:#edf3f8;color:#345b7e">${timingNote(b, s) || "Timing starts once the booking is confirmed."}</div>
+    <div id="booking-form-area"></div>
+    <h3 class="card-title" style="margin:6px 2px 10px">Payments</h3>` +
+    table(["Date", "Note", "Received into", "Amount", ""], rows, "No payments yet.");
 }
 
 /* ---------- VENDORS ---------- */
 
+function vendorFilters() {
+  const filters = [
+    ["all", "All"], ["overdue", "Overdue"], ["collection", "Collection"],
+    ["timing", "Timing"], ["negotiation", "Negotiation"]
+  ].map(([key, label]) =>
+    `<button type="button" class="${vendorFilter === key ? "primary-button" : "secondary-button"}"
+      data-vfilter="${key}">${label}</button>`).join("");
+
+  return `<div class="module-actions" style="margin-bottom:16px">${filters}</div>`;
+}
+
 async function vendorsView() {
+  const head = pageHeader("Vendors", "Click a marker to see where a vendor lost points.",
+    button("＋ Add vendor", "show-vendor-form", "primary-button")) +
+    vendorFilters() +
+    `<div id="vendor-form-area"></div>`;
+
+  if (vendorFilter === "overdue") {
+    const rows = overdueList().map(e => `<tr>
+      <td><strong>${esc(e.c.name)}</strong><small>${esc(e.items.map(x => x.b.booking_name).join(", "))}</small></td>
+      <td>${money(e.owed)}</td>
+      <td><span style="color:#a43d3d">${STAGE[e.worst]} · ${e.maxDays} days</span></td>
+      <td><div class="table-actions">${chaseButtons(e.c, reminderText(e))}
+        <button class="small-button" data-open-vendor="${e.c.id}">Open</button></div></td>
+    </tr>`).join("");
+
+    return head + table(["Vendor", "Owed", "Overdue by", "Chase"], rows, "No overdue payments.");
+  }
+
   const all = cache.contacts.filter(c => c.is_active)
     .map(c => ({ c, h: vendorHealth(c.id) }));
 
@@ -685,22 +1042,14 @@ async function vendorsView() {
       <td><strong>${esc(c.name)}</strong><small>${esc(c.phone || "")}</small></td>
       <td>${h ? h.count : 0}</td>
       <td>${marker}</td>
-      <td><button class="small-button" data-edit-contact="${c.id}">Edit</button></td>
+      <td><div class="table-actions">
+        <button class="small-button" data-open-vendor="${c.id}">Open</button>
+        <button class="small-button" data-edit-contact="${c.id}">Edit</button>
+      </div></td>
     </tr>${panel}`;
   }).join("");
 
-  const filters = [
-    ["all", "All"], ["collection", "Collection"],
-    ["timing", "Timing"], ["negotiation", "Negotiation"]
-  ].map(([key, label]) =>
-    `<button type="button" class="${vendorFilter === key ? "primary-button" : "secondary-button"}"
-      data-vfilter="${key}">${label}</button>`).join("");
-
-  return pageHeader("Vendors", "Click a marker to see where a vendor lost points.",
-    button("＋ Add vendor", "show-vendor-form", "primary-button")) +
-    `<div class="module-actions" style="margin-bottom:16px">${filters}</div>
-    <div id="vendor-form-area"></div>` +
-    table(["Vendor", "Bookings", "Health", ""], rows, "No vendors to show here.");
+  return head + table(["Vendor", "Bookings", "Health", ""], rows, "No vendors to show here.");
 }
 
 function vendorForm(existing = null) {
@@ -708,9 +1057,85 @@ function vendorForm(existing = null) {
 
   return formCard(existing ? "Edit vendor" : "New vendor",
     `<input type="hidden" name="id" value="${esc(c.id || "")}">
-    ${input("Vendor name", "name", "text", c.name || "", true)}
+    ${input("Vendor name (full name)", "name", "text", c.name || "", true)}
     ${input("Phone", "phone", "tel", c.phone || "")}`,
     "vendor-form");
+}
+
+async function vendorView() {
+  const c = cache.contacts.find(x => x.id === param);
+  if (!c) return notFound("Vendor");
+
+  const h = vendorHealth(c.id);
+
+  const items = cache.bookings
+    .filter(b => b.contact_id === c.id)
+    .sort((a, b) => String(b.booking_date).localeCompare(String(a.booking_date)))
+    .map(b => ({ b, s: bookingStats(b) }));
+
+  const live = items.filter(x => ["confirmed", "completed"].includes(x.b.status));
+  const agreed = live.reduce((t, x) => t + x.s.agreed, 0);
+  const received = live.reduce((t, x) => t + x.s.received, 0);
+  const shortfall = live.reduce((t, x) => t + x.s.shortfall, 0);
+  const toCome = live.filter(x => !x.s.cleared).reduce((t, x) => t + x.s.balance, 0);
+
+  const bookingRows = items.map(({ b, s }) => `<tr>
+    <td><strong>${esc(b.booking_name)}</strong><small>${esc(b.mall_name || "")}</small></td>
+    <td>${date(b.booking_date)}</td>
+    <td>${money(s.agreed)}</td>
+    <td>${money(s.received)}</td>
+    <td>${money(s.balance)}</td>
+    <td>${bookingPill(b, s)}${timingNote(b, s)}</td>
+    <td><button class="small-button" data-open-booking="${b.id}">Open</button></td>
+  </tr>`).join("");
+
+  const payRows = cache.transactions
+    .filter(t => t.contact_id === c.id && t.transaction_type === "income" &&
+      t.status === "posted" && (cache.received.get(t.id) || 0) > 0)
+    .sort((a, b) => String(b.transaction_date).localeCompare(String(a.transaction_date)))
+    .map(t => {
+      const b = cache.bookings.find(x => x.id === t.booking_id);
+      let flag = "—";
+
+      if (b) {
+        const late = dayNum(t.transaction_date) - (dayNum(b.booking_date) + 7);
+        flag = late > 0
+          ? `<span style="color:#a43d3d">${late} day${late === 1 ? "" : "s"} late</span>`
+          : `<span style="color:#24734e">On time</span>`;
+      }
+
+      const accountId = cache.accountOf.get(t.id);
+
+      return `<tr>
+        <td>${date(t.transaction_date)}</td>
+        <td>${esc(b ? b.booking_name : "—")}</td>
+        <td>${accountId ? esc(accountName(accountId)) : "—"}</td>
+        <td>${money(cache.received.get(t.id) || 0)}</td>
+        <td>${flag}</td>
+      </tr>`;
+    }).join("");
+
+  const healthBlock = h
+    ? `<section class="content-card">
+        <h3 class="card-title">Health · ${esc(h.label)} · ${h.total} / 100</h3>
+        ${healthPanel(h, "all")}
+      </section>`
+    : `<div class="module-note" style="background:#f1f2f5;color:#748094">New vendor — no confirmed bookings yet, so no score.</div>`;
+
+  return pageHeader(esc(c.name), esc(c.phone || "No phone saved"),
+    `${chaseButtons(c)}<button class="secondary-button" type="button" data-edit-contact="${c.id}">Edit</button>`) +
+    `<div id="vendor-form-area"></div>
+    <section class="metric-grid">
+      ${metric("AGREED", money(agreed), "Across all bookings")}
+      ${metric("RECEIVED", money(received), "Paid so far")}
+      ${metric("SHORTFALL", money(shortfall), "Unpaid on closed bookings")}
+      ${metric("STILL TO COME", money(toCome), "Open balances")}
+    </section>
+    ${healthBlock}
+    <h3 class="card-title" style="margin:6px 2px 10px">Payment history</h3>` +
+    table(["Date", "Booking", "Received into", "Amount", "Timing"], payRows, "No payments yet.") +
+    `<h3 class="card-title" style="margin:6px 2px 10px">Bookings</h3>` +
+    table(["Booking", "Booking date", "Agreed", "Received", "Balance", "Status", ""], bookingRows, "No bookings yet.");
 }
 
 /* ---------- SAVING ---------- */
@@ -890,6 +1315,7 @@ async function saveBooking(form) {
         workspace_id: WORKSPACE_ID,
         name: newVendor,
         contact_type: "vendor",
+        phone: nullable((f.new_vendor_phone || "").trim()),
         is_active: true
       }).select("id").single();
 
@@ -952,6 +1378,17 @@ async function saveVendor(form) {
   await refresh();
 }
 
+async function saveRange(form) {
+  const f = formData(form);
+
+  if (!f.from || !f.to) throw new Error("Choose both dates.");
+  if (f.to < f.from) throw new Error("The end date cannot be before the start date.");
+
+  finFrom = f.from;
+  finTo = f.to;
+  await render();
+}
+
 async function undoEntry(id) {
   const tx = cache.transactions.find(t => t.id === id);
   if (!tx) return;
@@ -1011,6 +1448,7 @@ function showForm(areaId, html) {
   if (!area) return;
 
   area.innerHTML = html;
+  labelTables(area);
   area.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -1020,10 +1458,14 @@ document.addEventListener("click", async event => {
   try {
     const nav = event.target.closest(".nav-item[data-page]");
     if (nav) {
-      page = nav.dataset.page;
-      await render();
       $("#sidebar")?.classList.remove("open");
       $("#sidebar-backdrop")?.classList.remove("show");
+      await go(nav.dataset.page);
+      return;
+    }
+
+    if (event.target.closest("[data-back]")) {
+      history.back();
       return;
     }
 
@@ -1035,18 +1477,41 @@ document.addEventListener("click", async event => {
       else if (action === "show-expense-form") showForm("entry-form-area", expenseForm());
       else if (action === "show-booking-form") showForm("booking-form-area", bookingForm());
       else if (action === "show-vendor-form") showForm("vendor-form-area", vendorForm());
+      else if (action === "quick-booking") {
+        await go("bookings");
+        showForm("booking-form-area", bookingForm());
+      }
+      return;
+    }
+
+    const openBooking = event.target.closest("[data-open-booking]");
+    if (openBooking) {
+      await go("booking", openBooking.dataset.openBooking);
+      return;
+    }
+
+    const openVendor = event.target.closest("[data-open-vendor]");
+    if (openVendor) {
+      await go("vendor", openVendor.dataset.openVendor);
+      return;
+    }
+
+    const openPeriod = event.target.closest("[data-open-period]");
+    if (openPeriod) {
+      await go("period", openPeriod.dataset.openPeriod);
+      return;
+    }
+
+    const fmode = event.target.closest("[data-fmode]");
+    if (fmode) {
+      finMode = fmode.dataset.fmode;
+      await render();
       return;
     }
 
     const addPayment = event.target.closest("[data-add-payment]");
     if (addPayment) {
       showForm("booking-form-area", incomeForm(addPayment.dataset.addPayment));
-      return;
-    }
-
-    const viewPayments = event.target.closest("[data-view-payments]");
-    if (viewPayments) {
-      showBookingPayments(viewPayments.dataset.viewPayments);
       return;
     }
 
@@ -1136,7 +1601,8 @@ document.addEventListener("submit", async event => {
     "income-form": saveIncome,
     "expense-form": saveExpense,
     "booking-form": saveBooking,
-    "vendor-form": saveVendor
+    "vendor-form": saveVendor,
+    "range-form": saveRange
   };
 
   const handler = handlers[form.getAttribute("id")];
@@ -1185,8 +1651,11 @@ async function showWorkspace(currentSession) {
   if ($("#connection-label")) $("#connection-label").textContent = "Connected";
 
   page = "dashboard";
+  param = "";
   vendorFilter = "all";
+  finMode = "daily";
   openVendors.clear();
+  history.replaceState({ page, param }, "");
 
   try {
     await refresh();
