@@ -3,123 +3,78 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101b2d">
-  <title>Make a Wish | Workspace</title>
+  <meta name="theme-color" content="#111d30">
+  <title>Make a Wish | Business Workspace</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main class="app-shell">
-    <section id="login-view" class="login-screen">
-      <div class="login-card">
-        <div class="brand-mark">MW</div>
-        <p class="eyebrow">MAKE A WISH</p>
-        <h1>Welcome back</h1>
-        <p class="muted login-intro">Sign in to access your shared business workspace.</p>
-        <form id="login-form">
-          <label for="email">Email address</label>
-          <input id="email" name="email" type="email" autocomplete="username" placeholder="you@example.com" required>
-          <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
-          <button id="login-button" class="primary-button" type="submit">Sign in</button>
-          <p id="login-message" class="form-message" role="status" aria-live="polite"></p>
-        </form>
-        <p class="login-footnote">Private workspace · Invitation-only access</p>
+  <section id="login-view" class="login-screen">
+    <div class="login-card">
+      <div class="brand-mark">MW</div>
+      <p class="eyebrow">MAKE A WISH</p>
+      <h1>Welcome back</h1>
+      <p class="muted">Sign in to access your shared business workspace.</p>
+      <form id="login-form">
+        <label for="email">Email address</label>
+        <input id="email" type="email" autocomplete="username" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <button id="login-button" class="primary-button" type="submit">Sign in</button>
+        <p id="login-message" class="form-message" role="status"></p>
+      </form>
+      <p class="login-footnote">Private workspace · Invitation-only access</p>
+    </div>
+  </section>
+
+  <section id="app-view" class="application hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark brand-mark-small">MW</div>
+        <div class="brand-copy"><strong>Make a Wish</strong><span>Business workspace</span></div>
       </div>
-    </section>
+      <nav class="main-nav">
+        <p class="nav-label">WORKSPACE</p>
+        <button class="nav-item active" data-page="dashboard">⌂ Dashboard</button>
+        <p class="nav-label">TRANSACTIONS</p>
+        <button class="nav-item" data-page="income">＋ Income</button>
+        <button class="nav-item" data-page="expenses">－ Expenses</button>
+        <button class="nav-item" data-page="payments">↔ Payments</button>
+        <p class="nav-label">OPERATIONS</p>
+        <button class="nav-item" data-page="bookings">▦ Bookings</button>
+        <button class="nav-item" data-page="contacts">♙ Contacts</button>
+        <p class="nav-label">FINANCE</p>
+        <button class="nav-item" data-page="accounts">▤ Accounts</button>
+        <button class="nav-item" data-page="reports">▥ Reports</button>
+        <button class="nav-item" data-page="audit">◷ Audit log</button>
+        <p class="nav-label">PREFERENCES</p>
+        <button class="nav-item" data-page="settings">⚙ Settings</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="connection-indicator"><span class="status-dot"></span><span id="connection-label">Connecting…</span></div>
+        <span class="version-label">Version 1</span>
+      </div>
+    </aside>
 
-    <section id="app-view" class="application hidden">
-      <aside id="sidebar" class="sidebar">
-        <div class="sidebar-brand">
-          <div class="brand-mark brand-mark-small">MW</div>
-          <div class="brand-copy"><strong>Make a Wish</strong><span>Business workspace</span></div>
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menu-button" class="menu-button" aria-label="Open navigation">☰</button>
+          <div><p class="topbar-kicker">MAKE A WISH</p><h1 id="page-title">Dashboard</h1></div>
         </div>
-
-        <nav class="main-nav" aria-label="Main navigation">
-          <p class="nav-label">WORKSPACE</p>
-          <button class="nav-item active" type="button" data-page="dashboard"><span class="nav-icon">⌂</span>Dashboard</button>
-
-          <p class="nav-label">TRANSACTIONS</p>
-          <button class="nav-item" type="button" data-page="income"><span class="nav-icon">＋</span>Income</button>
-          <button class="nav-item" type="button" data-page="expenses"><span class="nav-icon">－</span>Expenses</button>
-          <button class="nav-item" type="button" data-page="payments"><span class="nav-icon">↔</span>Payments</button>
-
-          <p class="nav-label">OPERATIONS</p>
-          <button class="nav-item" type="button" data-page="bookings"><span class="nav-icon">▦</span>Bookings</button>
-          <button class="nav-item" type="button" data-page="contacts"><span class="nav-icon">♙</span>Contacts</button>
-
-          <p class="nav-label">FINANCE</p>
-          <button class="nav-item" type="button" data-page="accounts"><span class="nav-icon">▤</span>Accounts</button>
-          <button class="nav-item" type="button" data-page="reports"><span class="nav-icon">▥</span>Reports</button>
-          <button class="nav-item" type="button" data-page="audit"><span class="nav-icon">◷</span>Audit log</button>
-
-          <p class="nav-label">PREFERENCES</p>
-          <button class="nav-item" type="button" data-page="settings"><span class="nav-icon">⚙</span>Settings</button>
-        </nav>
-        <div class="sidebar-bottom">
-          <div class="connection-indicator"><span class="status-dot"></span><span id="connection-label">Connecting to workspace</span></div>
-          <span class="version-label">Build 1 · Foundation</span>
+        <div class="account-menu">
+          <div class="user-avatar" id="user-avatar">MW</div>
+          <div class="user-copy"><strong id="signed-in-name">Team member</strong><span id="signed-in-email"></span></div>
+          <button id="logout-button" class="text-button">Sign out</button>
         </div>
-      </aside>
+      </header>
 
-      <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
-      <section class="main-area">
-        <header class="topbar">
-          <div class="topbar-left">
-            <button id="menu-button" class="menu-button" type="button" aria-label="Open navigation">☰</button>
-            <div><p class="topbar-kicker">MAKE A WISH</p><h1 id="page-title">Dashboard</h1></div>
-          </div>
-          <div class="account-menu">
-            <div class="user-avatar" id="user-avatar">MW</div>
-            <div class="user-copy"><strong id="signed-in-name">Team member</strong><span id="signed-in-email"></span></div>
-            <button id="logout-button" class="text-button" type="button">Sign out</button>
-          </div>
-        </header>
+      <div id="page-content" class="page-content" tabindex="-1"></div>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </main>
+  </section>
 
-        <main id="page-content" class="page-content" tabindex="-1">
-          <section class="welcome-row">
-            <div>
-              <p class="eyebrow">OVERVIEW</p>
-              <h2 id="welcome-heading">Welcome back</h2>
-              <p class="muted">Your shared workspace is ready. Here's the current setup status.</p>
-            </div>
-            <div class="date-chip" id="today-label"></div>
-          </section>
-
-          <section class="metric-grid" aria-label="Financial overview">
-            <article class="metric-card"><div class="metric-top"><span class="metric-icon income-icon">＋</span><span class="metric-caption">INCOME</span></div><strong class="metric-value">—</strong><span class="metric-note">Available when transaction screens are connected</span></article>
-            <article class="metric-card"><div class="metric-top"><span class="metric-icon expense-icon">－</span><span class="metric-caption">EXPENSES</span></div><strong class="metric-value">—</strong><span class="metric-note">Available when transaction screens are connected</span></article>
-            <article class="metric-card"><div class="metric-top"><span class="metric-icon receivable-icon">↗</span><span class="metric-caption">TO COLLECT</span></div><strong class="metric-value">—</strong><span class="metric-note">Receivables will be calculated from the ledger</span></article>
-            <article class="metric-card"><div class="metric-top"><span class="metric-icon payable-icon">↙</span><span class="metric-caption">TO PAY</span></div><strong class="metric-value">—</strong><span class="metric-note">Payables will be calculated from the ledger</span></article>
-          </section>
-
-          <section class="dashboard-columns">
-            <article class="panel setup-panel">
-              <div class="panel-heading"><div><p class="eyebrow">GETTING READY</p><h3>Workspace foundation</h3></div><span class="neutral-pill">In progress</span></div>
-              <div class="setup-list">
-                <div class="setup-row"><span class="check-icon">✓</span><div><strong>Shared workspace connected</strong><span>Both authorised users can access the same workspace.</span></div><span class="row-status complete">Ready</span></div>
-                <div class="setup-row"><span class="check-icon">✓</span><div><strong>Secure sign-in enabled</strong><span>Email and password authentication with persistent sessions.</span></div><span class="row-status complete">Ready</span></div>
-                <div class="setup-row"><span class="pending-icon">○</span><div><strong>Transaction screens</strong><span>Income, expenses and payment workflows are being built.</span></div><span class="row-status pending">Next</span></div>
-                <div class="setup-row"><span class="pending-icon">○</span><div><strong>Reports and reconciliation</strong><span>Financial totals will be calculated from posted ledger entries.</span></div><span class="row-status pending">Later</span></div>
-              </div>
-            </article>
-
-            <article class="panel shortcuts-panel">
-              <div class="panel-heading"><div><p class="eyebrow">NAVIGATION</p><h3>Workspace modules</h3></div></div>
-              <p class="muted panel-description">Choose a section to see what it will contain.</p>
-              <div class="shortcut-list">
-                <button class="shortcut-item" type="button" data-page="income"><span class="shortcut-icon">＋</span><span><strong>Income</strong><small>Earned income and receivables</small></span><span class="shortcut-arrow">→</span></button>
-                <button class="shortcut-item" type="button" data-page="expenses"><span class="shortcut-icon">－</span><span><strong>Expenses</strong><small>Costs, vendors and payables</small></span><span class="shortcut-arrow">→</span></button>
-                <button class="shortcut-item" type="button" data-page="bookings"><span class="shortcut-icon">▦</span><span><strong>Bookings</strong><small>Events, stalls and commitments</small></span><span class="shortcut-arrow">→</span></button>
-                <button class="shortcut-item" type="button" data-page="contacts"><span class="shortcut-icon">♙</span><span><strong>Contacts</strong><small>Vendors, malls and customers</small></span><span class="shortcut-arrow">→</span></button>
-              </div>
-            </article>
-          </section>
-          <p id="workspace-message" class="workspace-message" role="status" aria-live="polite"></p>
-          <footer class="page-footer">Make a Wish · Shared business workspace · Financial figures will appear after ledger modules are connected.</footer>
-        </main>
-      </section>
-    </section>
-  </main>
   <script type="module" src="app.js"></script>
 </body>
 </html>
